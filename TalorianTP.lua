@@ -1,5 +1,5 @@
 --[[
-    TalorianTP v4.3.2 (WoW Prime)
+    TalorianTP v4.3.3 (WoW Prime)
     Автоматический телепорт и помощник спутника Талориана.
     Полная поддержка кириллицы UTF-8, навигации по госсип-меню WoW Prime,
     модульной настройки блоков UI, базы предметов TalorianLootDB и интеграции с AttuneParser.
@@ -8,7 +8,7 @@
 TalorianTP = {}
 TalorianTP_DB = TalorianTP_DB or {}
 
-local TALORIAN_VERSION = "4.3.2"
+local TALORIAN_VERSION = "4.3.3"
 TalorianTP.VERSION = TALORIAN_VERSION
 local MAIN_W = 896
 local ADDON_PREFIX = "|cff38bdf8[Talorian]|r "
@@ -588,13 +588,15 @@ end
 local function IsUnitPlayersTalorian(unit)
     if not (TalorianTP_DB and TalorianTP_DB.enabled) then return false end
     if type(UnitExists) ~= "function" or not UnitExists(unit) then return false end
-    local name = UnitName(unit)
-    if not name or name == "" then return false end
+    local name = (type(UnitName) == "function") and UnitName(unit) or nil
+    local g = (type(UnitGUID) == "function") and UnitGUID(unit) or nil
+    local isTalEntry = (type(g) == "string" and #g >= 12 and tonumber(g:sub(7, 12), 16) == 500031) or false
+    if (not name or name == "") and not isTalEntry then return false end
     local _, _, _, talCustomName = IsTalorianSummoned()
-    local isTalName = name:find("Талориан", 1, true)
+    local isTalName = (name and name ~= "") and (name:find("Талориан", 1, true)
         or (TalorianTP_Norm and TalorianTP_Norm(name):find("талориан"))
-        or (talCustomName and (name == talCustomName or (TalorianTP_Norm and TalorianTP_Norm(name) == TalorianTP_Norm(talCustomName))))
-    if not isTalName then
+        or (talCustomName and (name == talCustomName or (TalorianTP_Norm and TalorianTP_Norm(name) == TalorianTP_Norm(talCustomName)))))
+    if not (isTalName or isTalEntry) then
         return false
     end
 
@@ -664,6 +666,16 @@ end
 
 local function IsTalorianTargetValid()
     return IsUnitPlayersTalorian("target")
+end
+
+local function IsGossipForPlayersTalorian()
+    if (type(UnitExists) == "function" and UnitExists("npc")) or (type(UnitName) == "function" and UnitName("npc")) then
+        return IsUnitPlayersTalorian("npc")
+    end
+    if (type(UnitExists) == "function" and UnitExists("target")) or (type(UnitName) == "function" and UnitName("target")) then
+        return IsUnitPlayersTalorian("target")
+    end
+    return false
 end
 
 local function CanSetRaidMarks()
@@ -1288,11 +1300,12 @@ end
 
 local function ProcessGossip()
     if not (TalorianTP_DB and TalorianTP_DB.enabled) then return end
+    if not IsGossipForPlayersTalorian() then return end
     local count = select("#", GetGossipOptions())
     if count == 0 then return end
 
     TalorianTP_DB.gossipLog = TalorianTP_DB.gossipLog or {}
-    local currentLog = { time = date("%H:%M:%S"), options = {} }
+    local currentLog = { time = (type(date) == "function") and date("%H:%M:%S") or "", options = {} }
     for i = 1, count, 2 do
         local text = select(i, GetGossipOptions())
         table.insert(currentLog.options, text or "")
@@ -4793,7 +4806,7 @@ local function RegisterTalorianPrimeHub(forceKeep)
     end
 end
 
-eventFrame:SetScript("OnEvent", function(self, event, arg1, arg2)
+eventFrame:SetScript("OnEvent", function(self, event, arg1, arg2, arg3, arg4)
     if event == "ADDON_LOADED" and arg1 == "AttuneParser" then
         pcall(EnsureAttuneParserBridge)
     elseif event == "ADDON_LOADED" and arg1 == "PrimeHub" then
@@ -4918,6 +4931,11 @@ eventFrame:SetScript("OnEvent", function(self, event, arg1, arg2)
         local ap = rawget(_G, "AttuneParser")
         if ap and ap.Fire then ap:Fire("TALORIAN_BRIDGE_UPDATED") end
     elseif event == "CHAT_MSG_ADDON" then
+        if arg3 and (arg3 == "WHISPER" or arg3 == "PARTY" or arg3 == "RAID" or arg3 == "GUILD" or arg3 == "BATTLEGROUND")
+            and arg4 and arg4 ~= "" and type(UnitName) == "function" then
+            local me = UnitName("player")
+            if me and me ~= "" and arg4 ~= me then return end
+        end
         if arg1 == "ASMSG_ATC_ZONES" then
             RefreshZoneSummaryCache(arg2)
             if mainUI and mainUI:IsVisible() and mainUI.RefreshButtons then
@@ -8618,17 +8636,25 @@ local RET_KINDS = {
 
 local PEPE_PERK_NAMES = {
     [2] = "+10% Маунт",
+    [3] = "+40% Плавание",
+    [4] = "-15% Урон от падения",
     [5] = "+50% Восстановление HP",
     [6] = "-15% Угроза",
+    [7] = "+50% Восстановление маны",
     [8] = "Двойной прыжок",
     [9] = "-25% Износ",
+    [10] = "Подводное дыхание",
     [11] = "-50% Ремонт",
     [12] = "Хождение по воде",
+    [13] = "Медленное падение",
     [14] = "+25% Скорость духа",
+    [15] = "2x Еда и питье",
     [16] = "-5% Цены торговцев",
+    [17] = "Воскрешение с полным HP/MP",
     [18] = "+10% Полет",
     [19] = "2x Сбор и сундуки",
     [20] = "+10 мин Эликсиры",
+    [21] = "+50% Бодрость в таверне",
 }
 local function ResolvePepeSkinName(skinIdx)
     skinIdx = tonumber(skinIdx) or 0
@@ -8641,7 +8667,8 @@ local function ResolvePepeSkinName(skinIdx)
         end
         local tbl = pp.SKINS or pp.skins or pp.skinNames
         if type(tbl) == "table" then
-            local entry = tbl[skinIdx] or tbl[skinIdx - 1]
+            local entry = tbl[skinIdx]
+            if entry == nil then entry = tbl[skinIdx - 1] end
             local nm = type(entry) == "table" and (entry.name or entry.title or entry[1]) or entry
             if type(nm) == "string" and nm ~= "" then return nm end
         end
@@ -8657,9 +8684,10 @@ local function ResolvePepePerkName(idx)
             local ok, res = pcall(pp.GetPerkName, idx)
             if ok and type(res) == "string" and res ~= "" then return res end
         end
-        local tbl = pp.PERKS or pp.perks or pp.perkNames
+        local tbl = pp.PERK or pp.PERKS or pp.perks or pp.perkNames
         if type(tbl) == "table" then
-            local entry = tbl[idx] or tbl[idx - 1]
+            local entry = tbl[idx]
+            if entry == nil then entry = tbl[idx - 1] end
             local nm = type(entry) == "table" and (entry.name or entry.title or entry[1]) or entry
             if type(nm) == "string" and nm ~= "" then return nm end
         end
@@ -8673,7 +8701,7 @@ local MAX_MONEY = 2147483646
 
 local SC = {
     tal = { mask = 0, auto = true, fav = {}, loaded = false },
-    ret = { slots = { [0] = 0, 4, 3, 2 }, resummon = true, loaded = false },
+    ret = { slots = { [0] = 0, 4, 3, 2 }, resummon = true, near = {}, knownTal = nil, knownKl = nil, loaded = false },
     gv  = { balance = nil, lastOpAt = 0, lastErr = "" },
     pepe = { cur = 0, mask = 0, sel = 0, slots = 0, prevSkin = 1, lastMerchSwap = nil, loaded = false },
     dung = { tier = 0, mythic = false, aoeLoot = nil },
@@ -8996,7 +9024,12 @@ function SC:SetDungeonTier(lvl)
     lvl = tonumber(lvl) or 1
     if lvl < 1 or lvl > 4 then return false end
     SC.dung.tier = lvl
-    SendAddonWhisp("ACMSG_DUNGEON_LEVEL_SET", tostring(lvl))
+    local mp3 = rawget(_G, "MPlusV3")
+    if mp3 and mp3.on and type(GetDungeonDifficulty) == "function" and GetDungeonDifficulty() == 3 then
+        SendSrv("ACMSG_MPLUS_DLEVEL", tostring(lvl))
+    else
+        SendAddonWhisp("ACMSG_DUNGEON_LEVEL_SET", tostring(lvl))
+    end
     NotifyUI()
     return true
 end
@@ -9252,12 +9285,12 @@ local function QNCWrapper(key, ...)
     end
     if qncInCall then
         local baseFn = (type(qncFallbackOrig) == "function" and qncFallbackOrig ~= QNCWrapper and qncFallbackOrig ~= qncOrigMac) and qncFallbackOrig or nil
-        if qncOrigMac ~= baseFn then
-            qncExternalRef = qncOrigMac
-            _G.IsMacClient = qncExternalRef
-            qncOrigMac = baseFn
-        end
         if baseFn then
+            if qncOrigMac ~= baseFn then
+                qncExternalRef = qncOrigMac
+                _G.IsMacClient = qncExternalRef
+                qncOrigMac = baseFn
+            end
             return baseFn(key, ...)
         end
         return nil
@@ -9586,6 +9619,12 @@ ev:SetScript("OnEvent", function(_, event, a1, a2, a3, a4)
                 if tonumber(f[k + 1]) then SC.ret.slots[k] = tonumber(f[k + 1]) end
             end
             if f[5] ~= nil then SC.ret.resummon = (f[5] == "1") end
+            SC.ret.near = SC.ret.near or {}
+            for k = 0, 3 do
+                if f[6 + k] ~= nil then SC.ret.near[k] = (f[6 + k] == "1") end
+            end
+            if f[10] ~= nil then SC.ret.knownTal = (f[10] == "1") end
+            if f[11] ~= nil then SC.ret.knownKl = (f[11] == "1") end
             SC.ret.loaded = true
             NotifyUI()
         elseif a1 == "ASMSG_GOLDVAULT" then
