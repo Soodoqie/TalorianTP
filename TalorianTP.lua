@@ -1,5 +1,5 @@
 --[[
-    TalorianTP v4.3.5 (WoW Prime)
+    TalorianTP v4.3.6 (WoW Prime)
     Автоматический телепорт и помощник спутника Талориана.
     Полная поддержка кириллицы UTF-8, навигации по госсип-меню WoW Prime,
     модульной настройки блоков UI, базы предметов TalorianLootDB и интеграции с AttuneParser.
@@ -8,7 +8,7 @@
 TalorianTP = {}
 TalorianTP_DB = TalorianTP_DB or {}
 
-local TALORIAN_VERSION = "4.3.5"
+local TALORIAN_VERSION = "4.3.6"
 TalorianTP.VERSION = TALORIAN_VERSION
 local MAIN_W = 896
 local ADDON_PREFIX = "|cff38bdf8[Talorian]|r "
@@ -2271,20 +2271,28 @@ do
         f:SetSize(sz, sz)
         local hasPrimeFrame = PS.CheckPrimeTex("slot_back") and PS.CheckPrimeTex("slot_ring")
         local texPath = PS.PrimeTex(primeRel, fallbackIcon)
-        if hasPrimeFrame then
+        local isPrimeArt = (type(texPath) == "string") and (texPath:find("PrimeHub\\tex\\", 1, true) ~= nil)
+        if withGlow and PS.CheckPrimeTex("glow_round") then
+            local gl = f:CreateTexture(nil, "BORDER")
+            gl:SetTexture(PRIME_TEX_DIR .. "glow_round")
+            gl:SetBlendMode("ADD")
+            gl:SetSize(sz + 14, sz + 14)
+            gl:SetPoint("CENTER", f, "CENTER", 0, 0)
+            gl:SetAlpha(0.28)
+            f._glow = gl
+        end
+        if isPrimeArt then
+            -- Готовый медальон PrimeHub уже имеет собственный обод - рисуем без двойной рамки slot_ring
+            local ic = f:CreateTexture(nil, "ARTWORK")
+            ic:SetAllPoints(f)
+            ic:SetTexture(texPath)
+            PS.ApplyCleanCrop(ic, texPath)
+            f.icon = ic
+        elseif hasPrimeFrame then
             local back = f:CreateTexture(nil, "BACKGROUND")
             back:SetTexture(PRIME_TEX_DIR .. "slot_back")
             back:SetAllPoints(f)
             f._back = back
-            if withGlow and PS.CheckPrimeTex("glow_round") then
-                local gl = f:CreateTexture(nil, "BORDER")
-                gl:SetTexture(PRIME_TEX_DIR .. "glow_round")
-                gl:SetBlendMode("ADD")
-                gl:SetSize(sz + 14, sz + 14)
-                gl:SetPoint("CENTER", f, "CENTER", 0, 0)
-                gl:SetAlpha(0.28)
-                f._glow = gl
-            end
             local ic = f:CreateTexture(nil, "ARTWORK")
             local inner = math.max(12, math.floor(sz * 0.66 + 0.5))
             ic:SetSize(inner, inner)
@@ -4784,58 +4792,34 @@ local function CreateMinimapButton()
         return minimapButton
     end
     local btn = CreateFrame("Button", "TalorianMinimapButton", Minimap)
-    btn:SetSize(34, 34)
+    btn:SetSize(31, 31)
     btn:SetFrameStrata("HIGH")
     btn:SetFrameLevel((Minimap:GetFrameLevel() or 1) + 8)
     btn:EnableMouse(true)
     btn:SetMovable(true)
     btn:SetClampedToScreen(true)
 
-    local hasPrimeMM = PS.CheckPrimeTex("slot_back") and PS.CheckPrimeTex("slot_ring")
-    local iconPath = PS.PrimeTex("hi_qnav_s", "Interface\\Icons\\Spell_Arcane_TeleportMoonglade")
-
-    if hasPrimeMM then
-        local back = btn:CreateTexture(nil, "BACKGROUND")
-        back:SetTexture("Interface\\AddOns\\PrimeHub\\tex\\slot_back")
-        back:SetAllPoints(btn)
-        btn._primeBack = back
-    end
+    local bg = btn:CreateTexture(nil, "BACKGROUND")
+    bg:SetSize(20, 20)
+    bg:SetPoint("TOPLEFT", btn, "TOPLEFT", 6, -6)
+    bg:SetTexture("Interface\\Minimap\\UI-Minimap-Background")
+    bg:SetVertexColor(0, 0, 0, 0.85)
+    btn._mmBg = bg
 
     local icon = btn:CreateTexture(nil, "ARTWORK")
-    icon:SetTexture(iconPath)
-    if hasPrimeMM then
-        icon:SetSize(21, 21)
-    else
-        icon:SetSize(20, 20)
-    end
-    PS.ApplyCleanCrop(icon, iconPath)
-    icon:SetPoint("CENTER", 0, 0)
+    icon:SetSize(20, 20)
+    icon:SetPoint("TOPLEFT", btn, "TOPLEFT", 6, -6)
+    icon:SetTexture("Interface\\Icons\\Spell_Arcane_TeleportMoonglade")
+    icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
     btn.icon = icon
 
-    if hasPrimeMM then
-        local ov = CreateFrame("Frame", nil, btn)
-        ov:SetAllPoints(btn)
-        local ring = ov:CreateTexture(nil, "OVERLAY")
-        ring:SetTexture("Interface\\AddOns\\PrimeHub\\tex\\slot_ring")
-        ring:SetAllPoints(ov)
-        btn._primeRing = ring
-        if PS.CheckPrimeTex("glow_round") then
-            local hl = btn:CreateTexture(nil, "HIGHLIGHT")
-            hl:SetTexture("Interface\\AddOns\\PrimeHub\\tex\\glow_round")
-            hl:SetBlendMode("ADD")
-            hl:SetSize(44, 44)
-            hl:SetPoint("CENTER", 0, 0)
-            hl:SetAlpha(0.70)
-            btn:SetHighlightTexture(hl)
-        end
-    else
-        local border = btn:CreateTexture(nil, "OVERLAY")
-        border:SetSize(52, 52)
-        border:SetPoint("TOPLEFT", -1, 1)
-        border:SetTexture("Interface\\Minimap\\MiniMap-TrackingBorder")
-        if btn.SetHighlightTexture then
-            btn:SetHighlightTexture("Interface\\Minimap\\UI-Minimap-ZoomButton-Highlight")
-        end
+    local border = btn:CreateTexture(nil, "OVERLAY")
+    border:SetSize(53, 53)
+    border:SetPoint("TOPLEFT", btn, "TOPLEFT", 0, 0)
+    border:SetTexture("Interface\\Minimap\\MiniMap-TrackingBorder")
+    btn._mmBorder = border
+    if btn.SetHighlightTexture then
+        btn:SetHighlightTexture("Interface\\Minimap\\UI-Minimap-ZoomButton-Highlight")
     end
 
     function btn:UpdateVisualState()
@@ -4843,11 +4827,11 @@ local function CreateMinimapButton()
         if self.icon and self.icon.SetDesaturated then
             self.icon:SetDesaturated(not en)
         end
-        if self._primeRing and self._primeRing.SetVertexColor then
+        if self._mmBorder and self._mmBorder.SetVertexColor then
             if en then
-                self._primeRing:SetVertexColor(1, 1, 1, 1)
+                self._mmBorder:SetVertexColor(1, 1, 1, 1)
             else
-                self._primeRing:SetVertexColor(0.65, 0.55, 0.45, 0.75)
+                self._mmBorder:SetVertexColor(0.55, 0.55, 0.55, 0.85)
             end
         end
     end
@@ -7682,7 +7666,7 @@ do
         PS.ApplyWindow(f)
         RegisterSpecialFrame("TalorianTopFrame")
 
-        local topEmb = PS.MakeMedallion(f, 22, "hi_attune_s", "Interface\\Icons\\INV_Enchant_EssenceCosmicGreater", false)
+        local topEmb = PS.MakeMedallion(f, 22, "ii_attune", "Interface\\Icons\\INV_Enchant_EssenceCosmicGreater", false)
         topEmb:SetPoint("TOPLEFT", 14, -10)
         f._emblem = topEmb
 
@@ -8273,7 +8257,7 @@ do
         PS.ApplyWindow(f)
         RegisterSpecialFrame("TalorianAuctionFrame")
 
-        local aucEmb = PS.MakeMedallion(f, 20, "hi_attune_s", "Interface\\Icons\\INV_Enchant_EssenceCosmicGreater", false)
+        local aucEmb = PS.MakeMedallion(f, 20, "ii_forge", "Interface\\Icons\\INV_Enchant_EssenceCosmicGreater", false)
         aucEmb:SetPoint("TOPLEFT", 10, -8)
         f._emblem = aucEmb
 
