@@ -1,5 +1,5 @@
 --[[
-    TalorianTP v4.3.4 (WoW Prime)
+    TalorianTP v4.3.5 (WoW Prime)
     Автоматический телепорт и помощник спутника Талориана.
     Полная поддержка кириллицы UTF-8, навигации по госсип-меню WoW Prime,
     модульной настройки блоков UI, базы предметов TalorianLootDB и интеграции с AttuneParser.
@@ -8,7 +8,7 @@
 TalorianTP = {}
 TalorianTP_DB = TalorianTP_DB or {}
 
-local TALORIAN_VERSION = "4.3.4"
+local TALORIAN_VERSION = "4.3.5"
 TalorianTP.VERSION = TALORIAN_VERSION
 local MAIN_W = 896
 local ADDON_PREFIX = "|cff38bdf8[Talorian]|r "
@@ -1773,11 +1773,11 @@ do
     function PS.StyleBox(f, aBg, goldBorder)
         if not f then return end
         f:SetBackdrop({ bgFile = WHITE, edgeFile = WHITE, edgeSize = 1 })
-        f:SetBackdropColor(0.02, 0.02, 0.02, aBg or 0.45)
+        f:SetBackdropColor(0.04, 0.045, 0.06, aBg or 0.45)
         if goldBorder then
-            f:SetBackdropBorderColor(0.88, 0.72, 0.28, 0.95)
+            f:SetBackdropBorderColor(0.80, 0.65, 0.30, 0.50)
         else
-            f:SetBackdropBorderColor(0.50, 0.42, 0.24, 0.82)
+            f:SetBackdropBorderColor(0.45, 0.40, 0.30, 0.28)
         end
     end
     function PS.StyleClose(btn, sz)
@@ -1821,17 +1821,25 @@ do
             for i = 1, 3 do
                 if tint then
                     b._psSlices[i]:SetVertexColor(tint[1], tint[2], tint[3])
+                elseif kind == "gold" then
+                    b._psSlices[i]:SetVertexColor(1.12, 0.96, 0.72)
                 else
-                    b._psSlices[i]:SetVertexColor(1, 1, 1)
+                    b._psSlices[i]:SetVertexColor(0.92, 0.92, 0.95)
                 end
-            end
-            if b._psGoldRing then
-                if kind == "gold" then b._psGoldRing:Show() else b._psGoldRing:Hide() end
             end
         else
             local fb = FALLBACK_BG[kind] or FALLBACK_BG.dark
             b:SetBackdropColor(fb[1], fb[2], fb[3], fb[4])
-            b:SetBackdropBorderColor(fb[5], fb[6], fb[7], fb[8])
+            b:SetBackdropBorderColor(fb[5], fb[6], fb[7], math.min(0.62, fb[8] or 0.5))
+        end
+        if b._psGoldWash then
+            if kind == "gold" then b._psGoldWash:Show() else b._psGoldWash:Hide() end
+        end
+        if b._psGoldLine then
+            if kind == "gold" then b._psGoldLine:Show() else b._psGoldLine:Hide() end
+        end
+        if b._psGoldRing then
+            if kind == "gold" then b._psGoldRing:Show() else b._psGoldRing:Hide() end
         end
     end
     function PS.StyleBtn(b, kind)
@@ -1856,25 +1864,63 @@ do
                 sl[2]:SetPoint("BOTTOMRIGHT", sl[3], "BOTTOMLEFT", 0, 0)
                 b._psSlices = sl
 
-                local gr = CreateFrame("Frame", nil, b)
-                gr:SetAllPoints(b)
-                gr:SetBackdrop({ edgeFile = WHITE, edgeSize = 1 })
-                gr:SetBackdropBorderColor(1.00, 0.82, 0.30, 0.95)
-                gr:Hide()
-                b._psGoldRing = gr
-
                 local hl = b:CreateTexture(nil, "HIGHLIGHT")
                 hl:SetPoint("TOPLEFT", 1, -1)
                 hl:SetPoint("BOTTOMRIGHT", -1, 1)
                 hl:SetBlendMode("ADD")
-                hl:SetAlpha(0.28)
+                hl:SetAlpha(0.18)
                 SetAtlasUV(hl, ATLAS.BTN_GREEN)
                 b:SetHighlightTexture(hl)
             end
         else
             b:SetBackdrop({ bgFile = WHITE, edgeFile = WHITE, edgeSize = 1 })
         end
+        if not b._psGoldWash then
+            local gw = b:CreateTexture(nil, "BORDER")
+            gw:SetPoint("TOPLEFT", 1, -1)
+            gw:SetPoint("BOTTOMRIGHT", -1, 1)
+            gw:SetTexture(WHITE)
+            gw:SetVertexColor(0.92, 0.72, 0.24, 0.16)
+            gw:Hide()
+            b._psGoldWash = gw
+
+            local gl = b:CreateTexture(nil, "OVERLAY")
+            gl:SetHeight(2)
+            gl:SetPoint("BOTTOMLEFT", 4, 1)
+            gl:SetPoint("BOTTOMRIGHT", -4, 1)
+            gl:SetTexture(WHITE)
+            gl:SetVertexColor(0.95, 0.78, 0.30, 0.85)
+            gl:Hide()
+            b._psGoldLine = gl
+
+            local gr = CreateFrame("Frame", nil, b)
+            gr:SetAllPoints(b)
+            gr:SetBackdrop({ edgeFile = WHITE, edgeSize = 1 })
+            gr:SetBackdropBorderColor(0.84, 0.68, 0.30, 0.42)
+            gr:Hide()
+            b._psGoldRing = gr
+        end
         PS.PaintBtn(b, kind or "dark")
+    end
+    function PS.AnchorSideTooltip(tt, row, winFrame)
+        if not tt or not row then return end
+        local wf = winFrame
+        local scrRight = (UIParent and UIParent.GetRight and UIParent:GetRight()) or 1024
+        local wRight = (wf and wf.GetRight and wf:GetRight())
+        local wLeft = (wf and wf.GetLeft and wf:GetLeft())
+        if wRight and wLeft and wf.GetTop then
+            tt:SetOwner(row, "ANCHOR_NONE")
+            tt:ClearAllPoints()
+            if (scrRight - wRight) >= 310 then
+                tt:SetPoint("TOPLEFT", wf, "TOPRIGHT", 6, -32)
+            elseif wLeft >= 310 then
+                tt:SetPoint("TOPRIGHT", wf, "TOPLEFT", -6, -32)
+            else
+                tt:SetPoint("TOPRIGHT", wf, "TOPRIGHT", -8, -42)
+            end
+        else
+            tt:SetOwner(row, "ANCHOR_RIGHT")
+        end
     end
     function PS.AttachScroll(parent, listHeight, rowH, visCount, onUpdateFn, globalName)
         local sf = CreateFrame("Frame", globalName, parent)
@@ -3050,7 +3096,7 @@ local function InitTalorianUI()
         local m = TalorianTP_DB and TalorianTP_DB.mode or "teleport"
         local modeNames = { teleport = "Телепорт", buffer = "Баффер", bank = "Банк", shop = "Магазин", auction = "Аукцион" }
         local mStr = modeNames[m] or m
-        self.subTarget:SetText("|cffc8bea8Режим: |cffffffff" .. mStr .. "|r  |  Цель: |cffffd200" .. cur .. "|r")
+        self.subTarget:SetText("|cffb8af9aРежим: |cffffffff" .. mStr .. "|r  |  |cffb8af9aЦель: |cffffd200" .. cur .. "|r  |cff8c8578- клик по карточке сразу переносит туда|r")
 
         local tag = GetDestMacroTag(cur)
         local hasMacro = GetCharMacroIndex(tag) ~= nil
@@ -3415,8 +3461,8 @@ local function InitTalorianUI()
         qProgBg:SetPoint("TOPRIGHT", qBtn, "BOTTOMRIGHT", -2, -1)
         qProgBg:SetHeight(3)
         qProgBg:SetBackdrop({ bgFile = "Interface\\Buttons\\WHITE8X8", edgeFile = "Interface\\Buttons\\WHITE8X8", edgeSize = 1 })
-        qProgBg:SetBackdropColor(0.05, 0.05, 0.08, 0.90)
-        qProgBg:SetBackdropBorderColor(0.32, 0.27, 0.16, 0.75)
+        qProgBg:SetBackdropColor(0.05, 0.05, 0.08, 0.78)
+        qProgBg:SetBackdropBorderColor(0.32, 0.27, 0.16, 0.28)
         local qProgFill = qProgBg:CreateTexture(nil, "OVERLAY")
         qProgFill:SetPoint("TOPLEFT", qProgBg, "TOPLEFT", 1, -1)
         qProgFill:SetPoint("BOTTOMLEFT", qProgBg, "BOTTOMLEFT", 1, 1)
@@ -3734,11 +3780,16 @@ local function InitTalorianUI()
     -- Вкладки категорий (Рейды, Подземелья, Столицы, Настройки, Спутники и Наборы)
     local capCount = #GetCurrentCapitalList()
     local tabDefs = {
-        { id = 1, label = "Рейды (" .. #RAID_DESTS .. ")" },
-        { id = 2, label = "Подземелья (52)" },
-        { id = 3, label = "Столицы и VIP (" .. capCount .. ")" },
-        { id = 4, label = "Настройки" },
-        { id = 5, label = "Спутники и Наборы" },
+        { id = 1, label = "Рейды (" .. #RAID_DESTS .. ")",
+          tip = "Телепорты ко входам в рейды. Клик по карточке сразу отправляет команду Талориану; зеленым отмечены рейды с активным КД, снизу виден прогресс поглощения вещей." },
+        { id = 2, label = "Подземелья (52)",
+          tip = "Подземелья на 5 игроков по дополнениям (WotLK, TBC, Классика). Выберите дополнение, режим сложности и кликните по нужному инсту." },
+        { id = 3, label = "Столицы и VIP (" .. capCount .. ")",
+          tip = "Быстрое перемещение в столицы фракций, нейтральные города, Танарис и VIP-зону сервера." },
+        { id = 4, label = "Настройки",
+          tip = "Клавиша взаимодействия с Талорианом, автопризыв, метка, сортировка карточек и настройка видимости блоков интерфейса." },
+        { id = 5, label = "Спутники и Наборы",
+          tip = "Пульт управления сервером без ручных макросов: автобаффы Талориана, сейф золота, бонусы Пепе на голову, сложность 1-4 и наборы талантов." },
     }
     f.tabs = {}
     local tabW = (MAIN_W - 32 - 16) / 5
@@ -3758,6 +3809,16 @@ local function InitTalorianUI()
             TalorianTP_DB.activeTab = td.id
             f:SwitchTab(td.id)
         end)
+        tab:SetScript("OnEnter", function(self)
+            GameTooltip:SetOwner(self, "ANCHOR_TOP")
+            GameTooltip:ClearLines()
+            GameTooltip:AddLine(td.label, 1, 0.82, 0)
+            if td.tip then
+                GameTooltip:AddLine(td.tip, 0.90, 0.90, 0.90, true)
+            end
+            GameTooltip:Show()
+        end)
+        tab:SetScript("OnLeave", function() GameTooltip:Hide() end)
         table.insert(f.tabs, tab)
     end
 
@@ -3885,6 +3946,21 @@ local function InitTalorianUI()
         btn:SetPoint("TOPLEFT", col * (btnW + 6), -row * (btnH + 7))
         btn:SetBackdrop({ bgFile = "Interface\\Buttons\\WHITE8X8", edgeFile = "Interface\\Buttons\\WHITE8X8", edgeSize = 1 })
 
+        local hlTex = btn:CreateTexture(nil, "HIGHLIGHT")
+        hlTex:SetAllPoints()
+        hlTex:SetTexture("Interface\\Buttons\\WHITE8X8")
+        hlTex:SetVertexColor(0.95, 0.78, 0.34, 0.08)
+        btn._hlTex = hlTex
+
+        local selBar = btn:CreateTexture(nil, "OVERLAY")
+        selBar:SetWidth(2)
+        selBar:SetPoint("TOPLEFT", btn, "TOPLEFT", 1, -2)
+        selBar:SetPoint("BOTTOMLEFT", btn, "BOTTOMLEFT", 1, 2)
+        selBar:SetTexture("Interface\\Buttons\\WHITE8X8")
+        selBar:SetVertexColor(0.95, 0.78, 0.34, 0.90)
+        selBar:Hide()
+        btn.selBar = selBar
+
         btn:SetAttribute("type", "macro")
         btn:SetAttribute("shift-type1", "")
         btn:SetAttribute("macrotext", BuildTalorianSecureMacro(true))
@@ -3900,7 +3976,7 @@ local function InitTalorianUI()
         icRim:SetPoint("TOPLEFT", ic, "TOPLEFT", -1, 1)
         icRim:SetPoint("BOTTOMRIGHT", ic, "BOTTOMRIGHT", 1, -1)
         icRim:SetBackdrop({ edgeFile = "Interface\\Buttons\\WHITE8X8", edgeSize = 1 })
-        icRim:SetBackdropBorderColor(0.55, 0.44, 0.22, 0.85)
+        icRim:SetBackdropBorderColor(0.45, 0.38, 0.25, 0.34)
 
         local t = btn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
         t:SetPoint("TOPLEFT", ic, "TOPRIGHT", 6, -1)
@@ -3930,10 +4006,10 @@ local function InitTalorianUI()
         local progBg = CreateFrame("Frame", nil, btn)
         progBg:SetPoint("TOPLEFT", btn, "BOTTOMLEFT", 2, -1)
         progBg:SetPoint("TOPRIGHT", btn, "BOTTOMRIGHT", -2, -1)
-        progBg:SetHeight(5)
+        progBg:SetHeight(3)
         progBg:SetBackdrop({ bgFile = "Interface\\Buttons\\WHITE8X8", edgeFile = "Interface\\Buttons\\WHITE8X8", edgeSize = 1 })
-        progBg:SetBackdropColor(0.05, 0.05, 0.08, 0.90)
-        progBg:SetBackdropBorderColor(0.32, 0.27, 0.16, 0.80)
+        progBg:SetBackdropColor(0.04, 0.04, 0.07, 0.78)
+        progBg:SetBackdropBorderColor(0.30, 0.26, 0.18, 0.26)
 
         local progAbsFill = progBg:CreateTexture(nil, "ARTWORK")
         progAbsFill:SetPoint("TOPLEFT", progBg, "TOPLEFT", 1, -1)
@@ -3979,6 +4055,7 @@ local function InitTalorianUI()
             end
         end)
         mBtn:SetScript("OnEnter", function(self)
+            self:SetAlpha(1.0)
             GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
             GameTooltip:ClearLines()
             if btn.destData then
@@ -3995,6 +4072,11 @@ local function InitTalorianUI()
         end)
         mBtn:SetScript("OnLeave", function(self)
             GameTooltip:Hide()
+            if btn.destData and GetCharMacroIndex(GetDestMacroTag(btn.destData.name)) then
+                self:SetAlpha(1.0)
+            else
+                self:SetAlpha(0.58)
+            end
         end)
         btn.mBtn = mBtn
 
@@ -4296,18 +4378,21 @@ local function InitTalorianUI()
                 local hasLock = IsInstanceLocked(data.name)
 
                 if isSelected then
-                    btn:SetBackdropColor(0.16, 0.12, 0.20, 0.94)
-                    btn:SetBackdropBorderColor(1.00, 0.82, 0.30, 1.00)
-                    btn.title:SetTextColor(1, 0.92, 0.65, 1)
+                    btn:SetBackdropColor(0.18, 0.15, 0.10, 0.88)
+                    btn:SetBackdropBorderColor(0.90, 0.74, 0.34, 0.56)
+                    if btn.selBar then btn.selBar:Show() end
+                    btn.title:SetTextColor(1, 0.92, 0.70, 1)
                 elseif hasLock then
-                    -- Подложка перекрашивается в зеленый при наличии КД
-                    btn:SetBackdropColor(0.06, 0.24, 0.10, 0.90)
-                    btn:SetBackdropBorderColor(0.25, 0.80, 0.35, 1.00)
-                    btn.title:SetTextColor(0.85, 1, 0.85, 1)
+                    -- Подложка перекрашивается в мягкий зеленый при наличии КД
+                    btn:SetBackdropColor(0.06, 0.18, 0.09, 0.80)
+                    btn:SetBackdropBorderColor(0.24, 0.68, 0.34, 0.44)
+                    if btn.selBar then btn.selBar:Hide() end
+                    btn.title:SetTextColor(0.86, 0.98, 0.88, 1)
                 else
-                    btn:SetBackdropColor(0.00, 0.00, 0.00, 0.38)
-                    btn:SetBackdropBorderColor(0.50, 0.42, 0.24, 0.72)
-                    btn.title:SetTextColor(0.93, 0.89, 0.78, 1)
+                    btn:SetBackdropColor(0.04, 0.05, 0.08, 0.52)
+                    btn:SetBackdropBorderColor(0.42, 0.36, 0.24, 0.22)
+                    if btn.selBar then btn.selBar:Hide() end
+                    btn.title:SetTextColor(0.92, 0.89, 0.82, 1)
                 end
 
                 local curD = data.isRaid and raidDiff or dungeonDiff
@@ -4390,14 +4475,16 @@ local function InitTalorianUI()
                 btn.subtitle:SetPoint("BOTTOMLEFT", btn.icon, "BOTTOMRIGHT", 6, 1)
                 btn.subtitle:SetPoint("RIGHT", btn, "RIGHT", -bPad, 0)
 
-                -- Индикатор макроса
+                -- Индикатор макроса (тихий до наведения, яркий только если макрос создан)
                 local mTag = GetDestMacroTag(data.name)
                 if GetCharMacroIndex(mTag) then
                     PS.PaintBtn(btn.mBtn, "green")
+                    btn.mBtn:SetAlpha(1.0)
                     btn.mBtn.txt:SetText("|cff40ff40-M|r")
                 else
                     PS.PaintBtn(btn.mBtn, "dark")
-                    btn.mBtn.txt:SetText("|cffffd200+M|r")
+                    btn.mBtn:SetAlpha(0.58)
+                    btn.mBtn.txt:SetText("|cff9e9582+M|r")
                 end
 
                 btn:Show()
@@ -4445,12 +4532,12 @@ local function InitTalorianUI()
     function f:UpdateStatusNote()
         local _, foundPet = IsTalorianSummoned()
         if not foundPet then
-            self.statusNote:SetText("|cffff7070Спутник Талориан не найден - телепорт отключен (режим аналитики)|r")
+            self.statusNote:SetText("|cffff9494Талориан не призван - сейчас доступен только просмотр прогресса вещей|r")
             return
         end
         local k = TalorianTP_DB and TalorianTP_DB.interactKey or "ъ"
         local en = TalorianTP_DB and TalorianTP_DB.enabled and "ВКЛ" or "ВЫКЛ"
-        self.statusNote:SetText("|cffc8bea8Бинд: [|cffffffff" .. k .. "|r] (" .. en .. ") | Метка: " .. ICON_DIAMOND .. " | Авто-выбор меню|r")
+        self.statusNote:SetText("|cffb8af9aБинд: [|cffffffff" .. k .. "|r] (" .. en .. ") | Метка: " .. ICON_DIAMOND .. " | ЛКМ по карточке: выбор и действие|r")
     end
 
     local createDestMacroBtn = CreateFrame("Button", nil, statusBar)
@@ -6754,12 +6841,13 @@ do
                     r.fill:Hide()
                 end
 
+                r._isSel = isSel
                 if isSel then
-                    r:SetBackdropColor(0.20, 0.16, 0.08, 0.92)
-                    r:SetBackdropBorderColor(0.92, 0.74, 0.28, 0.95)
+                    r:SetBackdropColor(0.20, 0.16, 0.08, 0.88)
+                    r:SetBackdropBorderColor(0.86, 0.70, 0.32, 0.48)
                 else
-                    r:SetBackdropColor(0.05, 0.05, 0.08, 0.55)
-                    r:SetBackdropBorderColor(0.24, 0.20, 0.14, 0.60)
+                    r:SetBackdropColor(0.05, 0.05, 0.08, 0.50)
+                    r:SetBackdropBorderColor(0.36, 0.30, 0.20, 0.18)
                 end
                 r:Show()
             else
@@ -7140,6 +7228,21 @@ do
                 RenderZoneList()
                 RefreshExplorerItems()
             end)
+            r:SetScript("OnEnter", function(self)
+                if not self._isSel then
+                    self:SetBackdropColor(0.14, 0.12, 0.08, 0.78)
+                    self:SetBackdropBorderColor(0.75, 0.60, 0.28, 0.35)
+                end
+            end)
+            r:SetScript("OnLeave", function(self)
+                if self._isSel then
+                    self:SetBackdropColor(0.20, 0.16, 0.08, 0.88)
+                    self:SetBackdropBorderColor(0.86, 0.70, 0.32, 0.48)
+                else
+                    self:SetBackdropColor(0.05, 0.05, 0.08, 0.50)
+                    self:SetBackdropBorderColor(0.36, 0.30, 0.20, 0.18)
+                end
+            end)
             zoneRows[i] = r
         end
         f.zoneRows = zoneRows
@@ -7252,10 +7355,10 @@ do
             r:SetScript("OnEnter", function(self)
                 local it = self.itemData
                 if not it then return end
-                self.bg:SetTexture(0.28, 0.22, 0.12, 0.85)
+                self.bg:SetTexture(0.24, 0.20, 0.12, 0.78)
                 if InCombatLockdown and InCombatLockdown() then return end
                 local ap = rawget(_G, "AttuneParser")
-                GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+                PS.AnchorSideTooltip(GameTooltip, self, f)
                 if ap and type(ap.BuildItemTooltip) == "function" then
                     local ex = it.ownedLabel and ("|cff40ff80Местонахождение: " .. it.ownedLabel .. "|r") or nil
                     ap:BuildItemTooltip(GameTooltip, it.id, {
@@ -7874,6 +7977,7 @@ do
             local ric = r:CreateTexture(nil, "ARTWORK")
             ric:SetSize(18, 18)
             ric:SetPoint("LEFT", 4, 0)
+            ric:SetTexCoord(0.08, 0.92, 0.08, 0.92)
             r.icon = ric
 
             local rtitle = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
@@ -7904,8 +8008,8 @@ do
             r:SetScript("OnEnter", function(self)
                 local rd = self.rowData
                 if not rd then return end
-                self.bg:SetTexture(0.16, 0.12, 0.20, 0.90)
-                GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+                self.bg:SetTexture(0.24, 0.20, 0.12, 0.78)
+                PS.AnchorSideTooltip(GameTooltip, self, f)
                 GameTooltip:ClearLines()
                 local ap = rawget(_G, "AttuneParser")
                 if rd.kind == "item" and rd.itemId then
@@ -8212,6 +8316,7 @@ do
             local ic = r:CreateTexture(nil, "ARTWORK")
             ic:SetSize(20, 20)
             ic:SetPoint("LEFT", 3, 0)
+            ic:SetTexCoord(0.08, 0.92, 0.08, 0.92)
             r.icon = ic
 
             local nm = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
@@ -8241,9 +8346,9 @@ do
             r:SetScript("OnEnter", function(self)
                 local cd = self.candData
                 if not cd then return end
-                self.bg:SetTexture(0.32, 0.25, 0.14, 0.90)
+                self.bg:SetTexture(0.26, 0.21, 0.12, 0.80)
                 if InCombatLockdown and InCombatLockdown() then return end
-                GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+                PS.AnchorSideTooltip(GameTooltip, self, f)
                 GameTooltip:ClearLines()
                 if cd.auctionIndex and type(GetAuctionItemInfo) == "function" and GetAuctionItemInfo("list", cd.auctionIndex) then
                     pcall(GameTooltip.SetAuctionItem, GameTooltip, "list", cd.auctionIndex)
@@ -10027,7 +10132,7 @@ function TTP.BuildServerCtrlPanel(parent, mainF)
         local row = math_floor((i - 1) / 2)
         local b = MakeBtn(c1, 8 + col * 135, -28 - row * 22, 131, 20, bf.label, "dark", function()
             SC:ToggleTalBuffBit(bf.bit, bf.pal)
-        end)
+        end, "Бафф Талориана: " .. bf.label, "Клик: включить или выключить этот бафф в наборе автобаффа помощника.")
         buffBtns[i] = { btn = b, info = bf }
     end
 
@@ -10078,7 +10183,8 @@ function TTP.BuildServerCtrlPanel(parent, mainF)
     MakeBtn(c1, 196, -340, 78, 20, "-1000 зол.", "dark", function() SC:GoldVaultTransfer("wd", 1000 * 10000) end,
         "Снять из сейфа", "Забрать 1 000 золотых из сейфа в сумки.")
 
-    MakeBtn(c1, 8, -362, 266, 18, "Обновить баланс и спутников", "dark", function() SC:RequestAllStates() end)
+    MakeBtn(c1, 8, -362, 266, 18, "Обновить баланс и спутников", "dark", function() SC:RequestAllStates() end,
+        "Синхронизация с сервером", "Запрашивает у сервера актуальные баффы, баланс сейфа, бонусы Пепе и выбранную сложность.")
 
     -- ==== COLUMN 2: Talisman Presets + Dungeon/Loot + Metrics ====
     local h2 = c2:CreateFontString(nil, "OVERLAY", "GameFontNormal")
@@ -10099,20 +10205,32 @@ function TTP.BuildServerCtrlPanel(parent, mainF)
         NotifyUI()
     end, "Режим у торговца", "При открытии торговца временно переключает бонусы на «Торг и Ремонт» (-5% цен и -50% ремонта), а после закрытия возвращает прежние.")
 
-    MakeBtn(c2, 8, -84, 174, 20, "Набор: Путь и Фарм", "green", function() SC:ApplyPepePreset("travel") end)
-    MakeBtn(c2, 186, -84, 88, 20, "Сохранить", "dark", function() SC:SavePepePreset("travel") end)
+    MakeBtn(c2, 8, -84, 174, 20, "Набор: Путь и Фарм", "green", function() SC:ApplyPepePreset("travel") end,
+        "Набор «Путь и Фарм»", "Применяет сохраненный профиль бонусов талисмана для передвижения, добычи и зачистки.")
+    MakeBtn(c2, 186, -84, 88, 20, "Сохранить", "dark", function() SC:SavePepePreset("travel") end,
+        "Сохранить «Путь и Фарм»", "Запоминает текущие выбранные бонусы Пепе в профиль «Путь и Фарм».")
 
-    MakeBtn(c2, 8, -108, 174, 20, "Набор: Торг и Ремонт", "green", function() SC:ApplyPepePreset("merchant") end)
-    MakeBtn(c2, 186, -108, 88, 20, "Сохранить", "dark", function() SC:SavePepePreset("merchant") end)
+    MakeBtn(c2, 8, -108, 174, 20, "Набор: Торг и Ремонт", "green", function() SC:ApplyPepePreset("merchant") end,
+        "Набор «Торг и Ремонт»", "Применяет профиль бонусов талисмана со скидками у торговца и на починку.")
+    MakeBtn(c2, 186, -108, 88, 20, "Сохранить", "dark", function() SC:SavePepePreset("merchant") end,
+        "Сохранить «Торг и Ремонт»", "Запоминает текущие выбранные бонусы Пепе в профиль «Торг и Ремонт».")
 
-    MakeBtn(c2, 8, -132, 174, 20, "Набор: Свой #3", "dark", function() SC:ApplyPepePreset("custom") end)
-    MakeBtn(c2, 186, -132, 88, 20, "Сохранить", "dark", function() SC:SavePepePreset("custom") end)
+    MakeBtn(c2, 8, -132, 174, 20, "Набор: Свой #3", "dark", function() SC:ApplyPepePreset("custom") end,
+        "Собственный набор #3", "Применяет ваш пользовательский профиль бонусов талисмана #3.")
+    MakeBtn(c2, 186, -132, 88, 20, "Сохранить", "dark", function() SC:SavePepePreset("custom") end,
+        "Сохранить «Свой #3»", "Запоминает текущие выбранные бонусы Пепе в слот #3.")
 
     local dngHdr = c2:CreateFontString(nil, "OVERLAY", "GameFontNormal")
     dngHdr:SetPoint("TOPLEFT", 10, -162)
     dngHdr:SetText("|cffffd200Сложность подземелий и автолут|r")
 
     local tierNames = { "Необычная", "Эпическая", "Легендарная", "Титаническая" }
+    local tierRgb = {
+        { 0.25, 1.00, 0.35 },
+        { 0.73, 0.47, 0.91 },
+        { 1.00, 0.55, 0.15 },
+        { 0.18, 0.90, 0.84 },
+    }
     local tierTips = {
         {
             "|cff1eff001: Необычная сложность|r",
@@ -10135,9 +10253,19 @@ function TTP.BuildServerCtrlPanel(parent, mainF)
     for lv = 1, 4 do
         local col = (lv - 1) % 2
         local row = math_floor((lv - 1) / 2)
+        local tc = tierRgb[lv]
         local b = MakeBtn(c2, 8 + col * 135, -180 - row * 22, 131, 20, lv .. ": " .. tierNames[lv], "dark", function()
             SC:SetDungeonTier(lv)
         end, tierTips[lv][1], tierTips[lv][2])
+        if b.txt and tc then
+            b.txt:SetTextColor(tc[1], tc[2], tc[3], 1)
+        end
+        local chk = b:CreateTexture(nil, "OVERLAY")
+        chk:SetSize(13, 13)
+        chk:SetPoint("LEFT", b, "LEFT", 5, 0)
+        chk:SetTexture(PS.PrimeTex("ic_check_s", "Interface\\Buttons\\UI-CheckBox-Check"))
+        chk:Hide()
+        b.chk = chk
         tierBtns[lv] = b
     end
     local mythicBtn = MakeBtn(c2, 8, -226, 131, 20, "Эпохальный: ?", "dark", function() SC:ToggleMythic() end,
@@ -10246,7 +10374,11 @@ function TTP.BuildServerCtrlPanel(parent, mainF)
         pepeMerchBtn.txt:SetText("У торговца: " .. (db.autoPepeMerchant and "ВКЛ" or "ВЫКЛ"))
 
         for lv = 1, 4 do
-            PS.PaintBtn(tierBtns[lv], (SC.dung.tier == lv) and "gold" or "dark")
+            local on = (SC.dung.tier == lv)
+            PS.PaintBtn(tierBtns[lv], on and "gold" or "dark")
+            if tierBtns[lv].chk then
+                if on then tierBtns[lv].chk:Show() else tierBtns[lv].chk:Hide() end
+            end
         end
         PS.PaintBtn(mythicBtn, SC.dung.mythic and "green" or "dark")
         mythicBtn.txt:SetText("Эпохальный: " .. (SC.dung.mythic and "ВКЛ" or "ВЫКЛ"))
