@@ -1,5 +1,5 @@
 --[[
-    TalorianTP v4.3.7 (WoW Prime)
+    TalorianTP v4.3.9 (WoW Prime)
     Автоматический телепорт и помощник спутника Талориана.
     Полная поддержка кириллицы UTF-8, навигации по госсип-меню WoW Prime,
     модульной настройки блоков UI, базы предметов TalorianLootDB и интеграции с AttuneParser.
@@ -8,7 +8,7 @@
 TalorianTP = {}
 TalorianTP_DB = TalorianTP_DB or {}
 
-local TALORIAN_VERSION = "4.3.8"
+local TALORIAN_VERSION = "4.3.9"
 TalorianTP.VERSION = TALORIAN_VERSION
 local MAIN_W = 896
 local ADDON_PREFIX = "|cff38bdf8[Talorian]|r "
@@ -1508,7 +1508,14 @@ local function ShowDestTooltip(btn)
     if not data then return end
 
     hoveredCardBtn = btn
-    GameTooltip:SetOwner(btn, "ANCHOR_RIGHT")
+    if GameTooltip.SetClampedToScreen then GameTooltip:SetClampedToScreen(true) end
+    local scrRight = (UIParent and UIParent.GetRight and UIParent:GetRight()) or 1024
+    local bRight = (btn.GetRight and btn:GetRight())
+    if bRight and (scrRight - bRight) < 280 then
+        GameTooltip:SetOwner(btn, "ANCHOR_LEFT")
+    else
+        GameTooltip:SetOwner(btn, "ANCHOR_RIGHT")
+    end
     GameTooltip:ClearLines()
     GameTooltip:AddLine(data.name, 1, 1, 1)
 
@@ -1526,28 +1533,29 @@ local function ShowDestTooltip(btn)
         })
     end
 
+    local expCol = "|cff94a3b8" .. (data.exp or "") .. "|r"
     local kindLabel = data.subText or data.exp or ""
     if data.isRaid then
         if za and za.isSingleDiff then
-            kindLabel = (data.exp or "") .. " - Рейд (единая сложность)"
+            kindLabel = expCol .. " |cff475569·|r Рейд |cff64748b(единый режим)|r"
         elseif za and (za.maxDiffs or 1) == 2 then
-            kindLabel = (data.exp or "") .. " - Рейд (10 и 25 обыч.)"
+            kindLabel = expCol .. " |cff475569·|r Рейд (|cff7dd3fc10 / 25 об|r)"
         elseif data.attune then
-            kindLabel = (data.exp or "") .. " - Рейд (10/25 об. и гер.)"
+            kindLabel = expCol .. " |cff475569·|r Рейд (|cff7dd3fc10/25 об|r |cff64748b/|r |cfffbbf24гер|r)"
         end
     elseif data.attune then
         if za and za.isSingleDiff then
-            kindLabel = (data.exp or "") .. " - Подземелье (единая сложность)"
+            kindLabel = expCol .. " |cff475569·|r Подземелье |cff64748b(единый режим)|r"
         else
-            kindLabel = (data.exp or "") .. " - Подземелье (Обычный / Героический)"
+            kindLabel = expCol .. " |cff475569·|r Подземелье (|cff7dd3fcОб|r |cff64748b/|r |cfffbbf24Гер|r)"
         end
     end
-    GameTooltip:AddLine(kindLabel, 0.4, 0.75, 1)
+    GameTooltip:AddLine(kindLabel, 0.78, 0.85, 0.94)
 
     if za then
         local diffLabels = data.isRaid
-            and { "10 обычная", "25 обычная", "10 героическая", "25 героическая" }
-            or  { "Обычный", "Героический" }
+            and { "|cff7dd3fc10 об|r", "|cff7dd3fc25 об|r", "|cfffbbf2410 гер|r", "|cfffbbf2425 гер|r" }
+            or  { "|cff7dd3fcОбычный|r", "|cfffbbf24Героический|r" }
 
         if not za.isSingleDiff and (za.maxDiffs or 1) > 1 then
             GameTooltip:AddLine(" ")
@@ -1897,20 +1905,20 @@ do
     end
     function PS.StyleBox(f, aBg, goldBorder)
         if not f then return end
-        local alphaBg = aBg or 0.60
+        local alphaBg = aBg or 0.56
         f:SetBackdrop({ bgFile = WHITE, edgeFile = WHITE, edgeSize = 1 })
-        f:SetBackdropColor(0.03, 0.035, 0.045, alphaBg)
+        f:SetBackdropColor(0.025, 0.030, 0.042, alphaBg)
         if goldBorder then
-            f:SetBackdropBorderColor(0.82, 0.66, 0.28, 0.42)
+            f:SetBackdropBorderColor(0.84, 0.68, 0.30, 0.32)
         else
-            f:SetBackdropBorderColor(0.56, 0.46, 0.25, 0.22)
+            f:SetBackdropBorderColor(0.48, 0.44, 0.34, 0.13)
         end
         if alphaBg >= 0.25 and PS.CheckPrimeTex("panel") and not f._psPanel then
             local p = f:CreateTexture(nil, "BACKGROUND")
             p:SetPoint("TOPLEFT", 1, -1)
             p:SetPoint("BOTTOMRIGHT", -1, 1)
             p:SetTexture(PRIME_TEX_DIR .. "panel")
-            p:SetAlpha(math.min(0.82, alphaBg))
+            p:SetAlpha(math.min(0.66, alphaBg))
             f._psPanel = p
         end
     end
@@ -2112,57 +2120,75 @@ do
     function PS.StyleCardRow(r)
         if not r then return end
         local h = (r.GetHeight and r:GetHeight()) or 36
+        if not r._psFlatBg then
+            local fb = r:CreateTexture(nil, "BACKGROUND")
+            fb:SetPoint("TOPLEFT", 1, -1)
+            fb:SetPoint("BOTTOMRIGHT", -1, 1)
+            fb:SetTexture(WHITE)
+            fb:SetVertexColor(0.045, 0.052, 0.072, 0.68)
+            r._psFlatBg = fb
+        end
         if PS.CheckPbgTex("row") then
             r:SetBackdrop(nil)
             r._psRowBg = PS.MakeSlice3(r, PBG_TEX_DIR .. "row", "BACKGROUND", h, 0.25)
             r._psRowSel = PS.MakeSlice3(r, PBG_TEX_DIR .. (PS.CheckPbgTex("row_sel") and "row_sel" or "row"), "BORDER", h, 0.25)
-            r._psRowSel:SetVertexColor(0.80, 0.68, 0.42, 0.90)
+            r._psRowSel:SetVertexColor(0.85, 0.70, 0.36, 0.68)
             r._psRowSel:Hide()
             r._psRowHov = PS.MakeSlice3(r, PBG_TEX_DIR .. (PS.CheckPbgTex("row_hover") and "row_hover" or "row"), "HIGHLIGHT", h, 0.25)
-            r._psRowHov:SetAlpha(0.55)
+            r._psRowHov:SetVertexColor(0.95, 0.78, 0.36)
+            r._psRowHov:SetAlpha(0.32)
         elseif PS.CheckPrimeTex("btn_dark") then
             r:SetBackdrop(nil)
             r._psRowBg = PS.MakeSlice3(r, PRIME_TEX_DIR .. "btn_dark", "BACKGROUND", h, 0.25)
-            r._psRowBg:SetAlpha(0.90)
+            r._psRowBg:SetAlpha(0.28)
             r._psRowHov = PS.MakeSlice3(r, PRIME_TEX_DIR .. PS.PrimeTex("btn_dark_hover", "btn_dark"):gsub(".*\\([^\\]+)$", "%1"), "HIGHLIGHT", h, 0.25)
-            r._psRowHov:SetAlpha(0.50)
+            r._psRowHov:SetAlpha(0.34)
         end
     end
     function PS.PaintCardRow(r, isSelected, hasLock)
         if not r then return end
+        if r._psFlatBg then
+            if isSelected then
+                r._psFlatBg:SetVertexColor(0.16, 0.13, 0.06, 0.86)
+            elseif hasLock then
+                r._psFlatBg:SetVertexColor(0.05, 0.15, 0.08, 0.76)
+            else
+                r._psFlatBg:SetVertexColor(0.045, 0.052, 0.072, 0.64)
+            end
+        end
         if r._psRowBg then
             if isSelected then
                 if r._psRowSel then r._psRowSel:Show() end
-                r._psRowBg:SetVertexColor(1.00, 0.88, 0.62, 0.96)
+                r._psRowBg:SetVertexColor(0.92, 0.78, 0.44, 0.48)
                 if r.selBar then r.selBar:Show() end
                 if r.title then r.title:SetTextColor(1, 0.93, 0.72, 1) end
             elseif hasLock then
                 if r._psRowSel then r._psRowSel:Hide() end
-                r._psRowBg:SetVertexColor(0.42, 0.90, 0.50, 0.92)
+                r._psRowBg:SetVertexColor(0.34, 0.78, 0.44, 0.36)
                 if r.selBar then r.selBar:Hide() end
                 if r.title then r.title:SetTextColor(0.86, 0.98, 0.88, 1) end
             else
                 if r._psRowSel then r._psRowSel:Hide() end
-                r._psRowBg:SetVertexColor(0.90, 0.90, 0.94, 0.86)
+                r._psRowBg:SetVertexColor(0.30, 0.34, 0.42, 0.20)
                 if r.selBar then r.selBar:Hide() end
-                if r.title then r.title:SetTextColor(0.92, 0.89, 0.82, 1) end
+                if r.title then r.title:SetTextColor(0.92, 0.90, 0.84, 1) end
             end
         else
             if isSelected then
-                r:SetBackdropColor(0.18, 0.15, 0.10, 0.88)
-                r:SetBackdropBorderColor(0.90, 0.74, 0.34, 0.56)
+                r:SetBackdropColor(0.18, 0.15, 0.10, 0.86)
+                r:SetBackdropBorderColor(0.90, 0.74, 0.34, 0.48)
                 if r.selBar then r.selBar:Show() end
                 if r.title then r.title:SetTextColor(1, 0.92, 0.70, 1) end
             elseif hasLock then
-                r:SetBackdropColor(0.06, 0.18, 0.09, 0.80)
-                r:SetBackdropBorderColor(0.24, 0.68, 0.34, 0.44)
+                r:SetBackdropColor(0.06, 0.16, 0.09, 0.76)
+                r:SetBackdropBorderColor(0.24, 0.68, 0.34, 0.36)
                 if r.selBar then r.selBar:Hide() end
                 if r.title then r.title:SetTextColor(0.86, 0.98, 0.88, 1) end
             else
-                r:SetBackdropColor(0.04, 0.05, 0.08, 0.52)
-                r:SetBackdropBorderColor(0.42, 0.36, 0.24, 0.22)
+                r:SetBackdropColor(0.04, 0.05, 0.075, 0.48)
+                r:SetBackdropBorderColor(0.42, 0.40, 0.34, 0.14)
                 if r.selBar then r.selBar:Hide() end
-                if r.title then r.title:SetTextColor(0.92, 0.89, 0.82, 1) end
+                if r.title then r.title:SetTextColor(0.92, 0.90, 0.84, 1) end
             end
         end
     end
@@ -2171,36 +2197,45 @@ do
         if PS.CheckPbgTex("row") and PS.CheckPbgTex("row_hover") then
             r:SetBackdrop(nil)
             local h = (r.GetHeight and r:GetHeight()) or 28
+            local flat = r:CreateTexture(nil, "BACKGROUND")
+            flat:SetPoint("TOPLEFT", 1, -1)
+            flat:SetPoint("BOTTOMRIGHT", -1, 1)
+            flat:SetTexture(WHITE)
+            flat:SetVertexColor(0.055, 0.062, 0.085, isOdd and 0.44 or 0.16)
+            r._psFlatBg = flat
             local bg3 = PS.MakeSlice3(r, PBG_TEX_DIR .. "row", "BACKGROUND", h, 0.25)
-            bg3:SetAlpha(isOdd and 0.90 or 0.72)
+            bg3:SetVertexColor(0.30, 0.33, 0.40)
+            bg3:SetAlpha(isOdd and 0.18 or 0.10)
             r._psRowBg = bg3
             local hv3 = PS.MakeSlice3(r, PBG_TEX_DIR .. "row_hover", "HIGHLIGHT", h, 0.25)
-            hv3:SetAlpha(0.55)
+            hv3:SetVertexColor(0.95, 0.78, 0.36)
+            hv3:SetAlpha(0.32)
             r._psRowHov = hv3
         else
             if PS.CheckPrimeTex("panel") then
                 r:SetBackdrop({ bgFile = WHITE })
-                r:SetBackdropColor(0.05, 0.055, 0.07, isOdd and 0.48 or 0.28)
+                r:SetBackdropColor(0.05, 0.055, 0.07, isOdd and 0.44 or 0.20)
             else
                 r:SetBackdrop({ bgFile = WHITE, edgeFile = WHITE, edgeSize = 1 })
-                r:SetBackdropColor(0.055, 0.06, 0.08, isOdd and 0.42 or 0.22)
-                r:SetBackdropBorderColor(0.42, 0.38, 0.30, 0.12)
+                r:SetBackdropColor(0.055, 0.06, 0.08, isOdd and 0.40 or 0.18)
+                r:SetBackdropBorderColor(0.42, 0.38, 0.30, 0.10)
             end
             local hl = r:CreateTexture(nil, "HIGHLIGHT")
             hl:SetAllPoints(r)
-            hl:SetTexture(0.92, 0.74, 0.28, 0.13)
+            hl:SetTexture(0.92, 0.74, 0.28, 0.12)
             r:SetHighlightTexture(hl)
         end
     end
     function PS.StyleInput(wrap)
         if not wrap then return end
+        wrap:SetBackdrop({ bgFile = WHITE, edgeFile = WHITE, edgeSize = 1 })
+        wrap:SetBackdropColor(0.025, 0.030, 0.042, 0.78)
+        wrap:SetBackdropBorderColor(0.42, 0.46, 0.56, 0.20)
         if PS.CheckPbgTex("row") then
-            wrap:SetBackdrop(nil)
             local h = (wrap.GetHeight and wrap:GetHeight()) or 20
             wrap._psInBg = PS.MakeSlice3(wrap, PBG_TEX_DIR .. "row", "BACKGROUND", h, 0.25)
-            wrap._psInBg:SetAlpha(0.92)
-        else
-            PS.StyleBox(wrap, 0.72, false)
+            wrap._psInBg:SetVertexColor(0.34, 0.38, 0.46)
+            wrap._psInBg:SetAlpha(0.30)
         end
     end
     function PS.WireEditBox(eb, wrap)
@@ -2241,18 +2276,36 @@ do
     function PS.AnchorSideTooltip(tt, row, winFrame)
         if not tt or not row then return end
         local wf = winFrame
+        if tt.SetClampedToScreen then tt:SetClampedToScreen(true) end
         local scrRight = (UIParent and UIParent.GetRight and UIParent:GetRight()) or 1024
         local wRight = (wf and wf.GetRight and wf:GetRight())
         local wLeft = (wf and wf.GetLeft and wf:GetLeft())
-        if wRight and wLeft and wf.GetTop then
+        local wTop = (wf and wf.GetTop and wf:GetTop())
+        if wRight and wLeft and wTop then
             tt:SetOwner(row, "ANCHOR_NONE")
             tt:ClearAllPoints()
-            if (scrRight - wRight) >= 310 then
-                tt:SetPoint("TOPLEFT", wf, "TOPRIGHT", 6, -32)
-            elseif wLeft >= 310 then
-                tt:SetPoint("TOPRIGHT", wf, "TOPLEFT", -6, -32)
+            local scrTop = (UIParent and UIParent.GetTop and UIParent:GetTop()) or wTop
+            local minSafeY = scrTop - 135
+            local rTop = row and row.GetTop and row:GetTop()
+            local rBot = row and row.GetBottom and row:GetBottom()
+            local wBot = wf.GetBottom and wf:GetBottom()
+            local targetY = rTop and math.min(rTop + 16, minSafeY) or math.min(wTop - 48, minSafeY)
+            local dy = math.min(-44, targetY - wTop)
+            if (scrRight - wRight) >= 290 then
+                tt:SetPoint("TOPLEFT", wf, "TOPRIGHT", 8, dy)
+            elseif wLeft >= 290 then
+                tt:SetPoint("TOPRIGHT", wf, "TOPLEFT", -8, dy)
             else
-                tt:SetPoint("TOPRIGHT", wf, "TOPRIGHT", -8, -42)
+                local rMid = rTop and rBot and ((rTop + rBot) * 0.5)
+                local wMid = wBot and ((wTop + wBot) * 0.5)
+                if rMid and wMid and rMid < wMid then
+                    local dyUp = (rTop + 6) - wTop
+                    tt:SetPoint("BOTTOMRIGHT", wf, "TOPRIGHT", -22, dyUp)
+                else
+                    local rowOff = rBot and ((rBot - 6) - wTop) or dy
+                    local dyDown = math.min(-152, math.min(minSafeY - wTop, rowOff))
+                    tt:SetPoint("TOPRIGHT", wf, "TOPRIGHT", -22, dyDown)
+                end
             end
         else
             tt:SetOwner(row, "ANCHOR_RIGHT")
@@ -3404,7 +3457,7 @@ local function InitTalorianUI()
 
     local title = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightLarge")
     title:SetPoint("TOPLEFT", 52, -10)
-    title:SetText("|cfffce08cTalorianTP|r")
+    title:SetText("|cfffce08cTalorianTP|r  |cff64748bv" .. TALORIAN_VERSION .. "|r")
     PS.ApplyFont(title, "H", 19)
     f.title = title
 
@@ -3418,7 +3471,7 @@ local function InitTalorianUI()
         local m = TalorianTP_DB and TalorianTP_DB.mode or "teleport"
         local modeNames = { teleport = "Телепорт", buffer = "Баффер", bank = "Банк", shop = "Магазин", auction = "Аукцион" }
         local mStr = modeNames[m] or m
-        self.subTarget:SetText("|cffb8af9aРежим: |cffffffff" .. mStr .. "|r  |  |cffb8af9aЦель: |cffffd200" .. cur .. "|r  |cff8c8578- клик по карточке сразу переносит туда|r")
+        self.subTarget:SetText("|cff94a3b8Режим|r |cffffffff" .. mStr .. "|r  |cff475569·|r  |cff94a3b8Цель|r |cfffbbf24" .. cur .. "|r")
 
         local tag = GetDestMacroTag(cur)
         local hasMacro = GetCharMacroIndex(tag) ~= nil
@@ -3499,8 +3552,8 @@ local function InitTalorianUI()
 
     -- Кнопка бинда
     local bindBtn = CreateFrame("Button", nil, f)
-    bindBtn:SetSize(110, 24)
-    bindBtn:SetPoint("RIGHT", statusBtn, "LEFT", -8, 0)
+    bindBtn:SetSize(96, 24)
+    bindBtn:SetPoint("RIGHT", statusBtn, "LEFT", -6, 0)
     PS.StyleBtn(bindBtn, "dark")
     local bindTxt = bindBtn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     bindTxt:SetPoint("CENTER", 0, 0)
@@ -3509,7 +3562,7 @@ local function InitTalorianUI()
 
     function f:UpdateBindText()
         local k = TalorianTP_DB and TalorianTP_DB.interactKey or "ъ"
-        self.bindBtn.txt:SetText("|cffc8bea8Бинд: [|cffffffff" .. k .. "|r]|r")
+        self.bindBtn.txt:SetText("|cff94a3b8Бинд|r |cffffffff[" .. k .. "]|r")
     end
 
     bindBtn:SetScript("OnClick", function()
@@ -3518,13 +3571,13 @@ local function InitTalorianUI()
 
     -- Кнопка сброса КД
     local resetBtn = CreateFrame("Button", nil, f)
-    resetBtn:SetSize(180, 24)
-    resetBtn:SetPoint("RIGHT", bindBtn, "LEFT", -12, 0)
+    resetBtn:SetSize(156, 24)
+    resetBtn:SetPoint("RIGHT", bindBtn, "LEFT", -6, 0)
     PS.StyleBtn(resetBtn, "dark")
 
     local resetTxt = resetBtn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     resetTxt:SetPoint("CENTER", 0, 0)
-    resetTxt:SetText("|cfff7dfb5Сброс КД (100 |TInterface\\Icons\\INV_Misc_Coin_02:12|t/инст)|r")
+    resetTxt:SetText("|cfff7dfb5Сброс КД · 100 |TInterface\\Icons\\INV_Misc_Coin_02:12|t|r")
     resetBtn.txt = resetTxt
     f.resetBtn = resetBtn
 
@@ -3675,10 +3728,10 @@ local function InitTalorianUI()
 
     -- 4 кнопки рейда (10 об, 25 об, 10 гер, 25 гер) с динамическим числом вещей
     local raidDiffs = {
-        { id = 1, label = "10 об",  full = "10 обычная" },
-        { id = 2, label = "25 об",  full = "25 обычная" },
-        { id = 3, label = "10 гер", full = "10 героическая" },
-        { id = 4, label = "25 гер", full = "25 героическая" },
+        { id = 1, label = "|cff7dd3fc10 об|r",  full = "10 обычная" },
+        { id = 2, label = "|cff7dd3fc25 об|r",  full = "25 обычная" },
+        { id = 3, label = "|cfffbbf2410 гер|r", full = "10 героическая" },
+        { id = 4, label = "|cfffbbf2425 гер|r", full = "25 героическая" },
     }
     f.raidDiffBtns = {}
     local rDiffX = 74
@@ -3718,8 +3771,8 @@ local function InitTalorianUI()
 
     -- 2 кнопки подземелья (Обычный, Героический) с динамическим числом вещей
     local dungeonDiffs = {
-        { id = 1, label = "Обычный",     full = "Обычный (5 игроков)" },
-        { id = 2, label = "Героический", full = "Героический (5 игроков)" },
+        { id = 1, label = "|cff7dd3fcОбычный|r",     full = "Обычный (5 игроков)" },
+        { id = 2, label = "|cfffbbf24Героический|r", full = "Героический (5 игроков)" },
     }
     f.dungeonDiffBtns = {}
     local dDiffX = 74
@@ -4733,27 +4786,27 @@ local function InitTalorianUI()
                         local donePct = math.floor((doneCnt / za.totalPool) * 100 + 0.5)
                         local absCnt = math.max(doneCnt, math.min(za.totalPool, doneCnt + nForge + (za.randomSuffixForge or 0)))
                         local absPct = math.floor((absCnt / za.totalPool) * 100 + 0.5)
-                        local pCol = (donePct >= 100) and "|cff40ff40"
+                        local pCol = (donePct >= 100) and "|cff4ade80"
                             or (donePct >= 75 and "|cffa3e635"
-                            or (donePct >= 35 and "|cffffd200" or "|cff60a5fa"))
-                        btn.subtitle:SetText(string.format("%s%d%%|r |cff94a3b8(%d/%d)|r - %s",
+                            or (donePct >= 35 and "|cfffbbf24" or "|cff7dd3fc"))
+                        btn.subtitle:SetText(string.format("%s%d%%|r |cff94a3b8(%d/%d)|r  |cff475569·|r  |cff94a3b8%s|r",
                             pCol, donePct, doneCnt, za.totalPool, data.short or data.exp))
 
                         UpdateProgressBarWidget(btn, donePct, absPct)
 
                         btn.badge:SetTextColor(1, 1, 1, 1)
                         if nNew == 0 and nForge == 0 and nRand == 0 then
-                            btn.badge:SetText(string.format("|cff40ff40%d / %d|r", doneCnt, za.totalPool))
-                            if btn.statBadge then btn.statBadge:SetText("|cff40ff40Готово 100%|r") end
+                            btn.badge:SetText(string.format("|cff4ade80%d / %d|r", doneCnt, za.totalPool))
+                            if btn.statBadge then btn.statBadge:SetText("|cff4ade80Готово 100%|r") end
                         else
                             if nNew > 0 and nForge > 0 then
-                                btn.badge:SetText(string.format("|cff40ff40%d нов.|r |cffffd200%d ков.|r", nNew, nForge))
+                                btn.badge:SetText(string.format("|cff4ade80+%d нов.|r  |cfffbbf24%d ков.|r", nNew, nForge))
                             elseif nNew > 0 then
-                                btn.badge:SetText(string.format("|cff40ff40+%d новых|r", nNew))
+                                btn.badge:SetText(string.format("|cff4ade80+%d новых|r", nNew))
                             elseif nForge > 0 then
-                                btn.badge:SetText(string.format("|cffffd200%d ковки|r", nForge))
+                                btn.badge:SetText(string.format("|cfffbbf24%d ковки|r", nForge))
                             else
-                                btn.badge:SetText(string.format("|cffaaaaaa*%d суфф.|r", nRand))
+                                btn.badge:SetText(string.format("|cff94a3b8*%d суфф.|r", nRand))
                             end
 
                             if btn.statBadge then
@@ -4795,12 +4848,12 @@ local function InitTalorianUI()
                 local mTag = GetDestMacroTag(data.name)
                 if GetCharMacroIndex(mTag) then
                     PS.PaintBtn(btn.mBtn, "green")
-                    btn.mBtn:SetAlpha(1.0)
-                    btn.mBtn.txt:SetText("|cff40ff40-M|r")
+                    btn.mBtn:SetAlpha(0.92)
+                    btn.mBtn.txt:SetText("|cff4ade80-M|r")
                 else
                     PS.PaintBtn(btn.mBtn, "dark")
-                    btn.mBtn:SetAlpha(0.58)
-                    btn.mBtn.txt:SetText("|cff9e9582+M|r")
+                    btn.mBtn:SetAlpha(0.40)
+                    btn.mBtn.txt:SetText("|cff64748b+M|r")
                 end
 
                 btn:Show()
@@ -4848,12 +4901,12 @@ local function InitTalorianUI()
     function f:UpdateStatusNote()
         local _, foundPet = IsTalorianSummoned()
         if not foundPet then
-            self.statusNote:SetText("|cffff9494Талориан не призван - сейчас доступен только просмотр прогресса вещей|r")
+            self.statusNote:SetText("|cffff9494Талориан не призван|r |cff64748b· сейчас доступен только просмотр прогресса вещей|r")
             return
         end
         local k = TalorianTP_DB and TalorianTP_DB.interactKey or "ъ"
-        local en = TalorianTP_DB and TalorianTP_DB.enabled and "ВКЛ" or "ВЫКЛ"
-        self.statusNote:SetText("|cffb8af9aБинд: [|cffffffff" .. k .. "|r] (" .. en .. ") | Метка: " .. ICON_DIAMOND .. " | ЛКМ по карточке: выбор и действие|r")
+        local en = TalorianTP_DB and TalorianTP_DB.enabled and "|cff4ade80ВКЛ|r" or "|cfff87171ВЫКЛ|r"
+        self.statusNote:SetText("|cff94a3b8Бинд|r |cffffffff[" .. k .. "]|r (" .. en .. ")  |cff475569·|r  |cff94a3b8Метка|r " .. ICON_DIAMOND .. "  |cff475569·|r  |cff64748bЛКМ по карточке: выбор / ТП|r")
     end
 
     local createDestMacroBtn = CreateFrame("Button", nil, statusBar)
@@ -6678,11 +6731,11 @@ do
         { id = "Classic", label = "Классика", w = 66 },
     }
     local EXP_DIFF_BTNS = {
-        { id = 0, label = "Все реж.", w = 62 },
-        { id = 1, label = "10 об",    w = 48 },
-        { id = 2, label = "25 об",    w = 48 },
-        { id = 3, label = "10 гер",   w = 52 },
-        { id = 4, label = "25 гер",   w = 52 },
+        { id = 0, label = "Все реж.",              w = 62 },
+        { id = 1, label = "|cff7dd3fc10 об|r",     w = 48 },
+        { id = 2, label = "|cff7dd3fc25 об|r",     w = 48 },
+        { id = 3, label = "|cfffbbf2410 гер|r",    w = 52 },
+        { id = 4, label = "|cfffbbf2425 гер|r",    w = 52 },
     }
     local EXP_STATUS_BTNS = {
         { id = "need",  label = "Нужные",    w = 64 },
@@ -7302,8 +7355,8 @@ do
         for _, b in ipairs(f.eraBtns) do PS.PaintBtn(b, (b.id == expState.era) and "gold" or "dark") end
         for _, b in ipairs(f.diffBtns) do
             PS.PaintBtn(b, (b.id == expState.diff) and "gold" or "dark")
-            if b.id == 1 then b.txt:SetText((expState.kind == "dungeon") and "Обыч." or "10 об")
-            elseif b.id == 2 then b.txt:SetText((expState.kind == "dungeon") and "Героич." or "25 об")
+            if b.id == 1 then b.txt:SetText((expState.kind == "dungeon") and "|cff7dd3fcОб|r" or "|cff7dd3fc10 об|r")
+            elseif b.id == 2 then b.txt:SetText((expState.kind == "dungeon") and "|cfffbbf24Гер|r" or "|cff7dd3fc25 об|r")
             elseif b.id >= 3 then
                 if expState.kind == "dungeon" then b:Hide() else b:Show() end
             end
@@ -7312,7 +7365,7 @@ do
 
         if totPool > 0 then
             local allPct = math.floor((totDone / totPool) * 100 + 0.5)
-            f.summaryTxt:SetText(string.format("Выборка: |cff40ff40%d/%d (%d%%)|r | Новых: |cff40ff40%d|r | Ковка: |cffffd200%d|r | Осталось: |cff38bdf8+%s стат.|r",
+            f.summaryTxt:SetText(string.format("Выборка |cff4ade80%d/%d (%d%%)|r  |cff475569·|r  Новых |cff4ade80%d|r  |cff475569·|r  Ковка |cfffbbf24%d|r  |cff475569·|r  Ост. |cff38bdf8+%s стат.|r",
                 totDone, totPool, allPct, totNew, totForge, FormatStatValue(totStats)))
         else
             f.summaryTxt:SetText("Выберите рейд или подземелье слева для просмотра предметов и источников.")
