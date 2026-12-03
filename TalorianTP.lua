@@ -1,5 +1,5 @@
 --[[
-    TalorianTP v4.3.6 (WoW Prime)
+    TalorianTP v4.3.7 (WoW Prime)
     Автоматический телепорт и помощник спутника Талориана.
     Полная поддержка кириллицы UTF-8, навигации по госсип-меню WoW Prime,
     модульной настройки блоков UI, базы предметов TalorianLootDB и интеграции с AttuneParser.
@@ -8,7 +8,7 @@
 TalorianTP = {}
 TalorianTP_DB = TalorianTP_DB or {}
 
-local TALORIAN_VERSION = "4.3.6"
+local TALORIAN_VERSION = "4.3.7"
 TalorianTP.VERSION = TALORIAN_VERSION
 local MAIN_W = 896
 local ADDON_PREFIX = "|cff38bdf8[Talorian]|r "
@@ -1711,6 +1711,14 @@ local PS = {}
 do
     local ATLAS_FILE = "Interface\\Peark\\AtlasTexture.blp"
     local WHITE = "Interface\\Buttons\\WHITE8X8"
+    local PRIME_TEX_DIR = "Interface\\AddOns\\PrimeHub\\tex\\"
+    local PBG_TEX_DIR = "Interface\\AddOns\\PrimeBG\\tex\\"
+    local PRIME_FONT_DIR = "Interface\\AddOns\\PrimeHub\\fonts\\"
+    local FONT_ROLES = {
+        H = PRIME_FONT_DIR .. "Philosopher-Bold.ttf",
+        B = PRIME_FONT_DIR .. "PT_Sans-Narrow-Web-Bold.ttf",
+        R = PRIME_FONT_DIR .. "PT_Sans-Narrow-Web-Regular.ttf",
+    }
     local CAP = 22
     local ATLAS = {
         WINDOW    = {    0,   0, 1366, 1024 },
@@ -1728,13 +1736,43 @@ do
         gold  = "BTN_DARK",
     }
     local FALLBACK_BG = {
-        green = { 0.10, 0.34, 0.14, 0.95, 0.25, 0.78, 0.34, 1 },
-        dark  = { 0.11, 0.10, 0.09, 0.95, 0.48, 0.40, 0.22, 0.9 },
-        red   = { 0.38, 0.11, 0.11, 0.95, 0.74, 0.26, 0.24, 1 },
-        gray  = { 0.15, 0.14, 0.13, 0.90, 0.35, 0.32, 0.28, 0.8 },
-        gold  = { 0.25, 0.19, 0.08, 0.96, 0.98, 0.80, 0.28, 1 },
+        green = { 0.10, 0.30, 0.14, 0.92, 0.25, 0.72, 0.34, 0.72 },
+        dark  = { 0.09, 0.09, 0.11, 0.92, 0.46, 0.38, 0.22, 0.48 },
+        red   = { 0.34, 0.10, 0.10, 0.92, 0.72, 0.26, 0.24, 0.78 },
+        gray  = { 0.14, 0.14, 0.16, 0.85, 0.35, 0.32, 0.28, 0.38 },
+        gold  = { 0.22, 0.17, 0.08, 0.94, 0.90, 0.74, 0.32, 0.62 },
     }
     local hasAtlas = nil
+    local primeTexCache = {}
+    local pbgTexCache = {}
+
+    local function ProbeTex(dir, rel, cache)
+        if not rel or rel == "" then return false end
+        if cache[rel] ~= nil then return cache[rel] end
+        local ok = false
+        if UIParent and UIParent.CreateTexture then
+            local probe = UIParent:CreateTexture(nil, "BACKGROUND")
+            if probe and probe.SetTexture then
+                local setOk = probe:SetTexture(dir .. rel)
+                ok = (setOk and probe.GetTexture and probe:GetTexture() ~= nil) and true or false
+                probe:SetTexture(nil)
+            end
+            if probe and probe.Hide then probe:Hide() end
+        end
+        cache[rel] = ok
+        return ok
+    end
+    function PS.CheckPrimeTex(rel) return ProbeTex(PRIME_TEX_DIR, rel, primeTexCache) end
+    function PS.CheckPbgTex(rel) return ProbeTex(PBG_TEX_DIR, rel, pbgTexCache) end
+    function PS.PrimeTex(rel, fallback)
+        if PS.CheckPrimeTex(rel) then return PRIME_TEX_DIR .. rel end
+        return fallback
+    end
+    function PS.PbgTex(rel, fallback)
+        if PS.CheckPbgTex(rel) then return PBG_TEX_DIR .. rel end
+        return fallback
+    end
+
     local function CheckAtlas()
         if hasAtlas ~= nil then return hasAtlas end
         local probe = UIParent:CreateTexture(nil, "BACKGROUND")
@@ -1754,9 +1792,96 @@ do
         tex:SetTexture(ATLAS_FILE)
         tex:SetTexCoord(l / 2048, rt / 2048, r[2] / 1024, r[4] / 1024)
     end
-    function PS.ApplyWindow(f)
+
+    function PS.ApplyFont(fs, role, sz)
+        if not fs or not PS.CheckPrimeTex("bg_scene") then return end
+        local fPath = FONT_ROLES[role or "R"] or FONT_ROLES.R
+        if fs.SetFont then
+            pcall(fs.SetFont, fs, fPath, sz or 12)
+        end
+        if fs.SetShadowColor then fs:SetShadowColor(0, 0, 0, 0.90) end
+        if fs.SetShadowOffset then fs:SetShadowOffset(1, -1) end
+    end
+
+    function PS.MakeSlice3(parent, path, layer, h, capU)
+        local u = capU or 0.25
+        local l = parent:CreateTexture(nil, layer or "BACKGROUND")
+        local m = parent:CreateTexture(nil, layer or "BACKGROUND")
+        local r = parent:CreateTexture(nil, layer or "BACKGROUND")
+        l:SetTexCoord(0, u, 0, 1)
+        m:SetTexCoord(u, 1 - u, 0, 1)
+        r:SetTexCoord(1 - u, 1, 0, 1)
+        if path then
+            l:SetTexture(path); m:SetTexture(path); r:SetTexture(path)
+        end
+        local s = { l = l, m = m, r = r, _h = h or 24 }
+        function s:Layout(w, nh)
+            local pw = (w and w > 1 and w) or (parent.GetWidth and parent:GetWidth()) or 80
+            local ph = (nh and nh > 1 and nh) or (parent.GetHeight and parent:GetHeight()) or self._h
+            local endW = math.min(math.floor(pw * 0.36), math.max(8, math.floor(ph * 0.90)))
+            l:ClearAllPoints(); l:SetPoint("TOPLEFT", parent, "TOPLEFT", 0, 0); l:SetPoint("BOTTOMLEFT", parent, "BOTTOMLEFT", 0, 0); l:SetWidth(endW)
+            r:ClearAllPoints(); r:SetPoint("TOPRIGHT", parent, "TOPRIGHT", 0, 0); r:SetPoint("BOTTOMRIGHT", parent, "BOTTOMRIGHT", 0, 0); r:SetWidth(endW)
+            m:ClearAllPoints(); m:SetPoint("TOPLEFT", l, "TOPRIGHT", 0, 0); m:SetPoint("BOTTOMRIGHT", r, "BOTTOMLEFT", 0, 0)
+        end
+        function s:SetTexture(p) l:SetTexture(p); m:SetTexture(p); r:SetTexture(p) end
+        function s:SetAlpha(a) l:SetAlpha(a); m:SetAlpha(a); r:SetAlpha(a) end
+        function s:SetVertexColor(a, b, c, d)
+            if d ~= nil then
+                l:SetVertexColor(a, b, c, d); m:SetVertexColor(a, b, c, d); r:SetVertexColor(a, b, c, d)
+            else
+                l:SetVertexColor(a, b, c); m:SetVertexColor(a, b, c); r:SetVertexColor(a, b, c)
+            end
+        end
+        function s:SetBlendMode(bm) l:SetBlendMode(bm); m:SetBlendMode(bm); r:SetBlendMode(bm) end
+        function s:Show() l:Show(); m:Show(); r:Show() end
+        function s:Hide() l:Hide(); m:Hide(); r:Hide() end
+        s:Layout(nil, h)
+        if parent.HookScript then
+            parent:HookScript("OnSizeChanged", function(self, nw, nh) s:Layout(nw, nh) end)
+        end
+        return s
+    end
+
+    function PS.ApplyWindow(f, headerH)
         if not f then return end
-        if CheckAtlas() then
+        if PS.CheckPrimeTex("bg_scene") then
+            f:SetBackdrop(nil)
+            if not f._psBg then
+                local bg = f:CreateTexture(nil, "BACKGROUND")
+                bg:SetPoint("TOPLEFT", f, "TOPLEFT", 2, -2)
+                bg:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -2, 2)
+                bg:SetTexture(PRIME_TEX_DIR .. "bg_scene")
+                bg:SetTexCoord(0.02, 0.98, 0.14, 0.98)
+                bg:SetVertexColor(0.45, 0.43, 0.41)
+                f._psBg = bg
+
+                local hd = f:CreateTexture(nil, "BORDER")
+                hd:SetPoint("TOPLEFT", f, "TOPLEFT", 3, -3)
+                hd:SetPoint("TOPRIGHT", f, "TOPRIGHT", -3, -3)
+                hd:SetHeight(headerH or 46)
+                hd:SetTexture(0.035, 0.03, 0.04, 0.88)
+                f._psHeadBg = hd
+
+                local hl = f:CreateTexture(nil, "ARTWORK")
+                hl:SetPoint("TOPLEFT", hd, "BOTTOMLEFT", 4, 0)
+                hl:SetPoint("TOPRIGHT", hd, "BOTTOMRIGHT", -4, 0)
+                hl:SetHeight(1)
+                hl:SetTexture(0.85, 0.66, 0.26, 0.68)
+                f._psHeadLine = hl
+
+                local rim = CreateFrame("Frame", nil, f)
+                rim:SetAllPoints(f)
+                rim:SetFrameLevel(((f.GetFrameLevel and f:GetFrameLevel()) or 1) + 14)
+                rim:SetBackdrop({ edgeFile = WHITE, edgeSize = 1 })
+                rim:SetBackdropBorderColor(0.66, 0.52, 0.24, 0.78)
+                local inRim = CreateFrame("Frame", nil, rim)
+                inRim:SetPoint("TOPLEFT", rim, "TOPLEFT", 4, -4)
+                inRim:SetPoint("BOTTOMRIGHT", rim, "BOTTOMRIGHT", -4, 4)
+                inRim:SetBackdrop({ edgeFile = WHITE, edgeSize = 1 })
+                inRim:SetBackdropBorderColor(0.50, 0.40, 0.20, 0.26)
+                f._psRim = rim
+            end
+        elseif CheckAtlas() then
             f:SetBackdrop(nil)
             if not f._psBg then
                 local bg = f:CreateTexture(nil, "BACKGROUND")
@@ -1765,29 +1890,63 @@ do
                 f._psBg = bg
             end
         else
-            f:SetBackdrop({ bgFile = WHITE, edgeFile = WHITE, edgeSize = 2, insets = { left = 2, right = 2, top = 2, bottom = 2 } })
-            f:SetBackdropColor(0.09, 0.08, 0.07, 0.96)
-            f:SetBackdropBorderColor(0.62, 0.52, 0.30, 1)
+            f:SetBackdrop({ bgFile = WHITE, edgeFile = WHITE, edgeSize = 1, insets = { left = 1, right = 1, top = 1, bottom = 1 } })
+            f:SetBackdropColor(0.07, 0.07, 0.09, 0.96)
+            f:SetBackdropBorderColor(0.60, 0.48, 0.26, 0.85)
         end
     end
     function PS.StyleBox(f, aBg, goldBorder)
         if not f then return end
+        local alphaBg = aBg or 0.60
         f:SetBackdrop({ bgFile = WHITE, edgeFile = WHITE, edgeSize = 1 })
-        f:SetBackdropColor(0.04, 0.045, 0.06, aBg or 0.45)
+        f:SetBackdropColor(0.03, 0.035, 0.045, alphaBg)
         if goldBorder then
-            f:SetBackdropBorderColor(0.80, 0.65, 0.30, 0.50)
+            f:SetBackdropBorderColor(0.82, 0.66, 0.28, 0.42)
         else
-            f:SetBackdropBorderColor(0.45, 0.40, 0.30, 0.28)
+            f:SetBackdropBorderColor(0.56, 0.46, 0.25, 0.22)
+        end
+        if alphaBg >= 0.25 and PS.CheckPrimeTex("panel") and not f._psPanel then
+            local p = f:CreateTexture(nil, "BACKGROUND")
+            p:SetPoint("TOPLEFT", 1, -1)
+            p:SetPoint("BOTTOMRIGHT", -1, 1)
+            p:SetTexture(PRIME_TEX_DIR .. "panel")
+            p:SetAlpha(math.min(0.82, alphaBg))
+            f._psPanel = p
         end
     end
     function PS.StyleClose(btn, sz)
         if not btn then return end
-        if CheckAtlas() then
-            btn:SetBackdrop(nil)
-            btn:SetSize(sz or 26, sz or 26)
+        btn:SetSize(sz or 26, sz or 26)
+        local function hideText()
             for _, rg in ipairs({ btn:GetRegions() }) do
                 if rg.GetObjectType and rg:GetObjectType() == "FontString" then rg:Hide() end
             end
+        end
+        if PS.CheckPrimeTex("btn_close") then
+            btn:SetBackdrop(nil)
+            hideText()
+            if not btn._psTex then
+                local t = btn:CreateTexture(nil, "ARTWORK")
+                t:SetAllPoints(btn)
+                t:SetTexture(PRIME_TEX_DIR .. "btn_close")
+                btn._psTex = t
+                local hl = btn:CreateTexture(nil, "HIGHLIGHT")
+                hl:SetAllPoints(btn)
+                hl:SetBlendMode("ADD")
+                hl:SetAlpha(0.85)
+                hl:SetTexture(PS.PrimeTex("btn_close_hover", PRIME_TEX_DIR .. "btn_close"))
+                btn:SetHighlightTexture(hl)
+                local dn = btn:CreateTexture(nil, "OVERLAY")
+                dn:SetAllPoints(btn)
+                dn:SetTexture(PS.PrimeTex("btn_close_down", PRIME_TEX_DIR .. "btn_close"))
+                dn:Hide()
+                btn._psDownTex = dn
+                btn:HookScript("OnMouseDown", function(self) if self._psDownTex then self._psDownTex:Show() end end)
+                btn:HookScript("OnMouseUp", function(self) if self._psDownTex then self._psDownTex:Hide() end end)
+            end
+        elseif CheckAtlas() then
+            btn:SetBackdrop(nil)
+            hideText()
             if not btn._psTex then
                 local t = btn:CreateTexture(nil, "ARTWORK")
                 t:SetAllPoints(btn)
@@ -1804,15 +1963,39 @@ do
             end
         else
             btn:SetBackdrop({ bgFile = WHITE, edgeFile = WHITE, edgeSize = 1 })
-            btn:SetBackdropColor(0.38, 0.11, 0.11, 0.95)
-            btn:SetBackdropBorderColor(0.65, 0.48, 0.22, 1)
+            btn:SetBackdropColor(0.36, 0.11, 0.11, 0.94)
+            btn:SetBackdropBorderColor(0.68, 0.50, 0.24, 0.85)
         end
     end
     function PS.PaintBtn(b, kind, tint)
         if not b then return end
         kind = kind or b._psKind or "dark"
         b._psKind = kind
-        if b._psSlices then
+        if b._psP3 then
+            local useTab = b._psIsTab and PS.CheckPbgTex("tab_dark")
+            local pfx = useTab and (PBG_TEX_DIR .. "tab_dark") or (PRIME_TEX_DIR .. (kind == "red" and "btn_red" or "btn_dark"))
+            b._psP3:SetTexture(pfx)
+            if b._psP3Hov then
+                local hp = useTab and (PBG_TEX_DIR .. (PS.CheckPbgTex("tab_dark_hover") and "tab_dark_hover" or "tab_dark"))
+                    or PS.PrimeTex(kind == "red" and "btn_red_hover" or "btn_dark_hover", pfx)
+                b._psP3Hov:SetTexture(hp)
+            end
+            if b._psP3Down then
+                local dp = useTab and pfx or PS.PrimeTex(kind == "red" and "btn_red_down" or "btn_dark_down", pfx)
+                b._psP3Down:SetTexture(dp)
+            end
+            if tint then
+                b._psP3:SetVertexColor(tint[1], tint[2], tint[3])
+            elseif kind == "green" then
+                b._psP3:SetVertexColor(0.46, 0.98, 0.56)
+            elseif kind == "gray" then
+                b._psP3:SetVertexColor(0.55, 0.55, 0.58)
+            elseif kind == "gold" then
+                b._psP3:SetVertexColor(1.10, 0.92, 0.60)
+            else
+                b._psP3:SetVertexColor(0.96, 0.96, 0.98)
+            end
+        elseif b._psSlices then
             local r = ATLAS[KIND_KEY[kind] or "BTN_DARK"]
             local u = CAP / (r[3] - r[1])
             SetAtlasUV(b._psSlices[1], r, 0, u)
@@ -1839,16 +2022,35 @@ do
             if kind == "gold" then b._psGoldLine:Show() else b._psGoldLine:Hide() end
         end
         if b._psGoldRing then
-            if kind == "gold" then b._psGoldRing:Show() else b._psGoldRing:Hide() end
+            if kind == "gold" and not b._psP3 then b._psGoldRing:Show() else b._psGoldRing:Hide() end
         end
     end
     function PS.StyleBtn(b, kind)
         if not b then return end
-        if CheckAtlas() then
+        local h = (b.GetHeight and b:GetHeight()) or 24
+        if not h or h < 1 then h = 24 end
+        if PS.CheckPrimeTex("btn_dark") then
+            b:SetBackdrop(nil)
+            if not b._psP3 then
+                local useTab = b._psIsTab and PS.CheckPbgTex("tab_dark")
+                local baseTex = useTab and (PBG_TEX_DIR .. "tab_dark") or (PRIME_TEX_DIR .. (kind == "red" and "btn_red" or "btn_dark"))
+                local hovTex = useTab and (PBG_TEX_DIR .. (PS.CheckPbgTex("tab_dark_hover") and "tab_dark_hover" or "tab_dark"))
+                    or PS.PrimeTex(kind == "red" and "btn_red_hover" or "btn_dark_hover", baseTex)
+                local dnTex = useTab and baseTex or PS.PrimeTex(kind == "red" and "btn_red_down" or "btn_dark_down", baseTex)
+                b._psP3 = PS.MakeSlice3(b, baseTex, "BACKGROUND", h, 0.25)
+                b._psP3Hov = PS.MakeSlice3(b, hovTex, "HIGHLIGHT", h, 0.25)
+                b._psP3Hov:SetAlpha(0.75)
+                b._psP3Down = PS.MakeSlice3(b, dnTex, "BORDER", h, 0.25)
+                b._psP3Down:Hide()
+                if b.HookScript then
+                    b:HookScript("OnMouseDown", function(self) if self._psP3Down then self._psP3Down:Show() end end)
+                    b:HookScript("OnMouseUp", function(self) if self._psP3Down then self._psP3Down:Hide() end end)
+                    b:HookScript("OnHide", function(self) if self._psP3Down then self._psP3Down:Hide() end end)
+                end
+            end
+        elseif CheckAtlas() then
             b:SetBackdrop(nil)
             local r = ATLAS[KIND_KEY[kind or "dark"] or "BTN_DARK"]
-            local h = b:GetHeight()
-            if not h or h < 1 then h = 24 end
             local cap = math.floor(CAP * h / (r[4] - r[2]) + 0.5)
             if cap < 4 then cap = 4 end
             if not b._psSlices then
@@ -1877,8 +2079,8 @@ do
         end
         if not b._psGoldWash then
             local gw = b:CreateTexture(nil, "BORDER")
-            gw:SetPoint("TOPLEFT", 1, -1)
-            gw:SetPoint("BOTTOMRIGHT", -1, 1)
+            gw:SetPoint("TOPLEFT", 3, -3)
+            gw:SetPoint("BOTTOMRIGHT", -3, 3)
             gw:SetTexture(WHITE)
             gw:SetVertexColor(0.92, 0.72, 0.24, 0.16)
             gw:Hide()
@@ -1886,10 +2088,10 @@ do
 
             local gl = b:CreateTexture(nil, "OVERLAY")
             gl:SetHeight(2)
-            gl:SetPoint("BOTTOMLEFT", 4, 1)
-            gl:SetPoint("BOTTOMRIGHT", -4, 1)
+            gl:SetPoint("BOTTOMLEFT", 6, 2)
+            gl:SetPoint("BOTTOMRIGHT", -6, 2)
             gl:SetTexture(WHITE)
-            gl:SetVertexColor(0.95, 0.78, 0.30, 0.85)
+            gl:SetVertexColor(0.95, 0.78, 0.30, 0.90)
             gl:Hide()
             b._psGoldLine = gl
 
@@ -1901,6 +2103,105 @@ do
             b._psGoldRing = gr
         end
         PS.PaintBtn(b, kind or "dark")
+    end
+    function PS.StyleTab(b, kind)
+        if not b then return end
+        b._psIsTab = true
+        PS.StyleBtn(b, kind or "dark")
+    end
+    function PS.StyleCardRow(r)
+        if not r then return end
+        local h = (r.GetHeight and r:GetHeight()) or 36
+        if PS.CheckPbgTex("row") then
+            r:SetBackdrop(nil)
+            r._psRowBg = PS.MakeSlice3(r, PBG_TEX_DIR .. "row", "BACKGROUND", h, 0.25)
+            r._psRowSel = PS.MakeSlice3(r, PBG_TEX_DIR .. (PS.CheckPbgTex("row_sel") and "row_sel" or "row"), "BORDER", h, 0.25)
+            r._psRowSel:SetVertexColor(0.80, 0.68, 0.42, 0.90)
+            r._psRowSel:Hide()
+            r._psRowHov = PS.MakeSlice3(r, PBG_TEX_DIR .. (PS.CheckPbgTex("row_hover") and "row_hover" or "row"), "HIGHLIGHT", h, 0.25)
+            r._psRowHov:SetAlpha(0.55)
+        elseif PS.CheckPrimeTex("btn_dark") then
+            r:SetBackdrop(nil)
+            r._psRowBg = PS.MakeSlice3(r, PRIME_TEX_DIR .. "btn_dark", "BACKGROUND", h, 0.25)
+            r._psRowBg:SetAlpha(0.90)
+            r._psRowHov = PS.MakeSlice3(r, PRIME_TEX_DIR .. PS.PrimeTex("btn_dark_hover", "btn_dark"):gsub(".*\\([^\\]+)$", "%1"), "HIGHLIGHT", h, 0.25)
+            r._psRowHov:SetAlpha(0.50)
+        end
+    end
+    function PS.PaintCardRow(r, isSelected, hasLock)
+        if not r then return end
+        if r._psRowBg then
+            if isSelected then
+                if r._psRowSel then r._psRowSel:Show() end
+                r._psRowBg:SetVertexColor(1.00, 0.88, 0.62, 0.96)
+                if r.selBar then r.selBar:Show() end
+                if r.title then r.title:SetTextColor(1, 0.93, 0.72, 1) end
+            elseif hasLock then
+                if r._psRowSel then r._psRowSel:Hide() end
+                r._psRowBg:SetVertexColor(0.42, 0.90, 0.50, 0.92)
+                if r.selBar then r.selBar:Hide() end
+                if r.title then r.title:SetTextColor(0.86, 0.98, 0.88, 1) end
+            else
+                if r._psRowSel then r._psRowSel:Hide() end
+                r._psRowBg:SetVertexColor(0.90, 0.90, 0.94, 0.86)
+                if r.selBar then r.selBar:Hide() end
+                if r.title then r.title:SetTextColor(0.92, 0.89, 0.82, 1) end
+            end
+        else
+            if isSelected then
+                r:SetBackdropColor(0.18, 0.15, 0.10, 0.88)
+                r:SetBackdropBorderColor(0.90, 0.74, 0.34, 0.56)
+                if r.selBar then r.selBar:Show() end
+                if r.title then r.title:SetTextColor(1, 0.92, 0.70, 1) end
+            elseif hasLock then
+                r:SetBackdropColor(0.06, 0.18, 0.09, 0.80)
+                r:SetBackdropBorderColor(0.24, 0.68, 0.34, 0.44)
+                if r.selBar then r.selBar:Hide() end
+                if r.title then r.title:SetTextColor(0.86, 0.98, 0.88, 1) end
+            else
+                r:SetBackdropColor(0.04, 0.05, 0.08, 0.52)
+                r:SetBackdropBorderColor(0.42, 0.36, 0.24, 0.22)
+                if r.selBar then r.selBar:Hide() end
+                if r.title then r.title:SetTextColor(0.92, 0.89, 0.82, 1) end
+            end
+        end
+    end
+    function PS.StyleScrollRow(r, isOdd)
+        if not r then return end
+        if PS.CheckPbgTex("row") and PS.CheckPbgTex("row_hover") then
+            r:SetBackdrop(nil)
+            local h = (r.GetHeight and r:GetHeight()) or 28
+            local bg3 = PS.MakeSlice3(r, PBG_TEX_DIR .. "row", "BACKGROUND", h, 0.25)
+            bg3:SetAlpha(isOdd and 0.90 or 0.72)
+            r._psRowBg = bg3
+            local hv3 = PS.MakeSlice3(r, PBG_TEX_DIR .. "row_hover", "HIGHLIGHT", h, 0.25)
+            hv3:SetAlpha(0.55)
+            r._psRowHov = hv3
+        else
+            if PS.CheckPrimeTex("panel") then
+                r:SetBackdrop({ bgFile = WHITE })
+                r:SetBackdropColor(0.05, 0.055, 0.07, isOdd and 0.48 or 0.28)
+            else
+                r:SetBackdrop({ bgFile = WHITE, edgeFile = WHITE, edgeSize = 1 })
+                r:SetBackdropColor(0.055, 0.06, 0.08, isOdd and 0.42 or 0.22)
+                r:SetBackdropBorderColor(0.42, 0.38, 0.30, 0.12)
+            end
+            local hl = r:CreateTexture(nil, "HIGHLIGHT")
+            hl:SetAllPoints(r)
+            hl:SetTexture(0.92, 0.74, 0.28, 0.13)
+            r:SetHighlightTexture(hl)
+        end
+    end
+    function PS.StyleInput(wrap)
+        if not wrap then return end
+        if PS.CheckPbgTex("row") then
+            wrap:SetBackdrop(nil)
+            local h = (wrap.GetHeight and wrap:GetHeight()) or 20
+            wrap._psInBg = PS.MakeSlice3(wrap, PBG_TEX_DIR .. "row", "BACKGROUND", h, 0.25)
+            wrap._psInBg:SetAlpha(0.92)
+        else
+            PS.StyleBox(wrap, 0.72, false)
+        end
     end
     function PS.AnchorSideTooltip(tt, row, winFrame)
         if not tt or not row then return end
@@ -1939,7 +2240,8 @@ do
         bar:SetFrameLevel(((sf.GetFrameLevel and sf:GetFrameLevel()) or 1) + 6)
         bar:EnableMouse(true)
         bar:EnableMouseWheel(true)
-        PS.StyleBox(bar, 0.72, false)
+        PS.StyleBox(bar, 0.56, false)
+        bar:SetBackdropBorderColor(0.45, 0.38, 0.24, 0.18)
 
         local isDragging, dragStartY, dragStartOff = false, 0, 0
         local up, dn, thumb
@@ -2210,30 +2512,6 @@ do
         return sf
     end
 
-    local PRIME_TEX_DIR = "Interface\\AddOns\\PrimeHub\\tex\\"
-    local primeTexCache = {}
-    function PS.CheckPrimeTex(rel)
-        if not rel or rel == "" then return false end
-        if primeTexCache[rel] ~= nil then return primeTexCache[rel] end
-        local ok = false
-        if UIParent and UIParent.CreateTexture then
-            local probe = UIParent:CreateTexture(nil, "BACKGROUND")
-            if probe and probe.SetTexture then
-                local setOk = probe:SetTexture(PRIME_TEX_DIR .. rel)
-                ok = (setOk and probe.GetTexture and probe:GetTexture() ~= nil) and true or false
-                probe:SetTexture(nil)
-            end
-            if probe and probe.Hide then probe:Hide() end
-        end
-        primeTexCache[rel] = ok
-        return ok
-    end
-    function PS.PrimeTex(rel, fallback)
-        if PS.CheckPrimeTex(rel) then
-            return PRIME_TEX_DIR .. rel
-        end
-        return fallback
-    end
     function PS.ApplyCleanCrop(tex, path)
         if not tex or not tex.SetTexCoord then return end
         if type(path) == "string" and path:find("PrimeHub\\tex\\", 1, true) then
@@ -3093,10 +3371,12 @@ local function InitTalorianUI()
     local title = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightLarge")
     title:SetPoint("TOPLEFT", 52, -10)
     title:SetText("|cfffce08cTalorianTP|r")
+    PS.ApplyFont(title, "H", 19)
     f.title = title
 
     local subTarget = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    subTarget:SetPoint("TOPLEFT", 52, -30)
+    subTarget:SetPoint("TOPLEFT", 52, -31)
+    PS.ApplyFont(subTarget, "R", 11.5)
     f.subTarget = subTarget
 
     function f:UpdateHeaderTarget()
@@ -3256,7 +3536,7 @@ local function InitTalorianUI()
         local mb = CreateFrame("Button", nil, modeBar, "SecureActionButtonTemplate")
         mb:SetSize(116, 24)
         mb:SetPoint("LEFT", modeX, 0)
-        PS.StyleBtn(mb, "dark")
+        PS.StyleTab(mb, "dark")
         mb.id = m.id
 
         mb:SetAttribute("type", "macro")
@@ -3274,6 +3554,7 @@ local function InitTalorianUI()
         local txt = mb:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
         txt:SetPoint("LEFT", ic, "RIGHT", 6, 0)
         txt:SetText(m.label)
+        PS.ApplyFont(txt, "B", 12)
         mb.txt = txt
 
         mb:SetScript("PreClick", function(self)
@@ -3378,6 +3659,7 @@ local function InitTalorianUI()
         btn.txt = btn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
         btn.txt:SetPoint("CENTER", 0, 0)
         btn.txt:SetText(d.label)
+        PS.ApplyFont(btn.txt, "B", 11.5)
         btn:SetScript("OnClick", function()
             TalorianTP_SetRaidDiff(d.id)
         end)
@@ -3418,6 +3700,7 @@ local function InitTalorianUI()
         btn.txt = btn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
         btn.txt:SetPoint("CENTER", 0, 0)
         btn.txt:SetText(d.label)
+        PS.ApplyFont(btn.txt, "B", 11.5)
         btn:SetScript("OnClick", function()
             TalorianTP_SetDungeonDiff(d.id)
         end)
@@ -3805,12 +4088,13 @@ local function InitTalorianUI()
         local tab = CreateFrame("Button", nil, f)
         tab:SetSize(tabW, 26)
         tab:SetPoint("TOPLEFT", 16 + (i - 1) * (tabW + 4), -108)
-        PS.StyleBtn(tab, "dark")
+        PS.StyleTab(tab, "dark")
         tab.id = td.id
 
         local txt = tab:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
         txt:SetPoint("CENTER", 0, 0)
         txt:SetText(td.label)
+        PS.ApplyFont(txt, "B", 12.5)
         tab.txt = txt
 
         tab:SetScript("OnClick", function()
@@ -3855,12 +4139,13 @@ local function InitTalorianUI()
         local eBtn = CreateFrame("Button", nil, raidEraBar)
         eBtn:SetSize(rEraW, 22)
         eBtn:SetPoint("LEFT", (i - 1) * (rEraW + 4), 0)
-        PS.StyleBtn(eBtn, "dark")
+        PS.StyleTab(eBtn, "dark")
         eBtn.id = ed.id
 
         local txt = eBtn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
         txt:SetPoint("CENTER", 0, 0)
         txt:SetText(ed.label)
+        PS.ApplyFont(txt, "B", 11.5)
         eBtn.txt = txt
 
         eBtn:SetScript("OnClick", function()
@@ -3903,12 +4188,13 @@ local function InitTalorianUI()
         local eBtn = CreateFrame("Button", nil, dungeonEraBar)
         eBtn:SetSize(eraW, 22)
         eBtn:SetPoint("LEFT", (i - 1) * (eraW + 4), 0)
-        PS.StyleBtn(eBtn, "dark")
+        PS.StyleTab(eBtn, "dark")
         eBtn.id = ed.id
 
         local txt = eBtn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
         txt:SetPoint("CENTER", 0, 0)
         txt:SetText(ed.label)
+        PS.ApplyFont(txt, "B", 11.5)
         eBtn.txt = txt
 
         eBtn:SetScript("OnClick", function()
@@ -3953,6 +4239,7 @@ local function InitTalorianUI()
         btn:SetSize(btnW, btnH)
         btn:SetPoint("TOPLEFT", col * (btnW + 6), -row * (btnH + 7))
         btn:SetBackdrop({ bgFile = "Interface\\Buttons\\WHITE8X8", edgeFile = "Interface\\Buttons\\WHITE8X8", edgeSize = 1 })
+        PS.StyleCardRow(btn)
 
         local hlTex = btn:CreateTexture(nil, "HIGHLIGHT")
         hlTex:SetAllPoints()
@@ -3962,8 +4249,8 @@ local function InitTalorianUI()
 
         local selBar = btn:CreateTexture(nil, "OVERLAY")
         selBar:SetWidth(2)
-        selBar:SetPoint("TOPLEFT", btn, "TOPLEFT", 1, -2)
-        selBar:SetPoint("BOTTOMLEFT", btn, "BOTTOMLEFT", 1, 2)
+        selBar:SetPoint("TOPLEFT", btn, "TOPLEFT", 2, -4)
+        selBar:SetPoint("BOTTOMLEFT", btn, "BOTTOMLEFT", 2, 4)
         selBar:SetTexture("Interface\\Buttons\\WHITE8X8")
         selBar:SetVertexColor(0.95, 0.78, 0.34, 0.90)
         selBar:Hide()
@@ -3975,8 +4262,8 @@ local function InitTalorianUI()
         btn:RegisterForClicks("LeftButtonUp")
 
         local ic = btn:CreateTexture(nil, "ARTWORK")
-        ic:SetSize(28, 28)
-        ic:SetPoint("LEFT", 6, 0)
+        ic:SetSize(26, 26)
+        ic:SetPoint("LEFT", 7, 1)
         ic:SetTexCoord(0.08, 0.92, 0.08, 0.92)
         btn.icon = ic
 
@@ -3984,12 +4271,13 @@ local function InitTalorianUI()
         icRim:SetPoint("TOPLEFT", ic, "TOPLEFT", -1, 1)
         icRim:SetPoint("BOTTOMRIGHT", ic, "BOTTOMRIGHT", 1, -1)
         icRim:SetBackdrop({ edgeFile = "Interface\\Buttons\\WHITE8X8", edgeSize = 1 })
-        icRim:SetBackdropBorderColor(0.45, 0.38, 0.25, 0.34)
+        icRim:SetBackdropBorderColor(0.45, 0.38, 0.25, 0.30)
 
         local t = btn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
         t:SetPoint("TOPLEFT", ic, "TOPRIGHT", 6, -1)
         t:SetPoint("RIGHT", btn, "RIGHT", -96, 0)
         t:SetJustifyH("LEFT")
+        PS.ApplyFont(t, "B", 12)
         if t.SetWordWrap then t:SetWordWrap(false) end
         btn.title = t
 
@@ -3997,39 +4285,42 @@ local function InitTalorianUI()
         sub:SetPoint("BOTTOMLEFT", ic, "BOTTOMRIGHT", 6, 1)
         sub:SetPoint("RIGHT", btn, "RIGHT", -96, 0)
         sub:SetJustifyH("LEFT")
+        PS.ApplyFont(sub, "R", 11)
         if sub.SetWordWrap then sub:SetWordWrap(false) end
         btn.subtitle = sub
 
         local statBadge = btn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
         statBadge:SetPoint("TOPRIGHT", btn, "TOPRIGHT", -32, -4)
         statBadge:SetJustifyH("RIGHT")
+        PS.ApplyFont(statBadge, "B", 11.5)
         btn.statBadge = statBadge
 
         local badge = btn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-        badge:SetPoint("BOTTOMRIGHT", btn, "BOTTOMRIGHT", -32, 4)
+        badge:SetPoint("BOTTOMRIGHT", btn, "BOTTOMRIGHT", -32, 6)
         badge:SetJustifyH("RIGHT")
+        PS.ApplyFont(badge, "R", 11)
         btn.badge = badge
 
-        -- Полоска прогресса освоения вещей непосредственно под кнопкой
+        -- Полоска прогресса освоения вещей встроена в нижний край карточки
         local progBg = CreateFrame("Frame", nil, btn)
-        progBg:SetPoint("TOPLEFT", btn, "BOTTOMLEFT", 2, -1)
-        progBg:SetPoint("TOPRIGHT", btn, "BOTTOMRIGHT", -2, -1)
+        progBg:SetPoint("BOTTOMLEFT", btn, "BOTTOMLEFT", 8, 2)
+        progBg:SetPoint("BOTTOMRIGHT", btn, "BOTTOMRIGHT", -8, 2)
         progBg:SetHeight(3)
-        progBg:SetBackdrop({ bgFile = "Interface\\Buttons\\WHITE8X8", edgeFile = "Interface\\Buttons\\WHITE8X8", edgeSize = 1 })
-        progBg:SetBackdropColor(0.04, 0.04, 0.07, 0.78)
-        progBg:SetBackdropBorderColor(0.30, 0.26, 0.18, 0.26)
+        progBg:SetBackdrop({ bgFile = "Interface\\Buttons\\WHITE8X8" })
+        progBg:SetBackdropColor(0.03, 0.03, 0.05, 0.72)
 
+        local progBarTex = PS.PbgTex("bar_fill", "Interface\\Buttons\\WHITE8X8")
         local progAbsFill = progBg:CreateTexture(nil, "ARTWORK")
-        progAbsFill:SetPoint("TOPLEFT", progBg, "TOPLEFT", 1, -1)
-        progAbsFill:SetPoint("BOTTOMLEFT", progBg, "BOTTOMLEFT", 1, 1)
-        progAbsFill:SetTexture("Interface\\Buttons\\WHITE8X8")
+        progAbsFill:SetPoint("TOPLEFT", progBg, "TOPLEFT", 0, 0)
+        progAbsFill:SetPoint("BOTTOMLEFT", progBg, "BOTTOMLEFT", 0, 0)
+        progAbsFill:SetTexture(progBarTex)
         progAbsFill:SetVertexColor(0.85, 0.58, 0.14, 0.55)
         progAbsFill:Hide()
 
         local progFill = progBg:CreateTexture(nil, "OVERLAY")
-        progFill:SetPoint("TOPLEFT", progBg, "TOPLEFT", 1, -1)
-        progFill:SetPoint("BOTTOMLEFT", progBg, "BOTTOMLEFT", 1, 1)
-        progFill:SetTexture("Interface\\Buttons\\WHITE8X8")
+        progFill:SetPoint("TOPLEFT", progBg, "TOPLEFT", 0, 0)
+        progFill:SetPoint("BOTTOMLEFT", progBg, "BOTTOMLEFT", 0, 0)
+        progFill:SetTexture(progBarTex)
         progFill:SetVertexColor(0.22, 0.88, 0.42, 0.95)
         progFill:Hide()
 
@@ -4037,7 +4328,7 @@ local function InitTalorianUI()
         btn.progBg = progBg
         btn.progAbsFill = progAbsFill
         btn.progFill = progFill
-        btn._progMaxW = math.max(20, math.floor(btnW - 6))
+        btn._progMaxW = math.max(20, math.floor(btnW - 16))
 
         -- Кнопка создания/удаления макроса прямо на карточке (+M)
         local mBtn = CreateFrame("Button", nil, btn)
@@ -4384,24 +4675,7 @@ local function InitTalorianUI()
 
                 local isSelected = (data.name == targetRaid)
                 local hasLock = IsInstanceLocked(data.name)
-
-                if isSelected then
-                    btn:SetBackdropColor(0.18, 0.15, 0.10, 0.88)
-                    btn:SetBackdropBorderColor(0.90, 0.74, 0.34, 0.56)
-                    if btn.selBar then btn.selBar:Show() end
-                    btn.title:SetTextColor(1, 0.92, 0.70, 1)
-                elseif hasLock then
-                    -- Подложка перекрашивается в мягкий зеленый при наличии КД
-                    btn:SetBackdropColor(0.06, 0.18, 0.09, 0.80)
-                    btn:SetBackdropBorderColor(0.24, 0.68, 0.34, 0.44)
-                    if btn.selBar then btn.selBar:Hide() end
-                    btn.title:SetTextColor(0.86, 0.98, 0.88, 1)
-                else
-                    btn:SetBackdropColor(0.04, 0.05, 0.08, 0.52)
-                    btn:SetBackdropBorderColor(0.42, 0.36, 0.24, 0.22)
-                    if btn.selBar then btn.selBar:Hide() end
-                    btn.title:SetTextColor(0.92, 0.89, 0.82, 1)
-                end
+                PS.PaintCardRow(btn, isSelected, hasLock)
 
                 local curD = data.isRaid and raidDiff or dungeonDiff
                 if showCardProg and ap and ap.GetZoneAnalysis and data.attune then
@@ -6826,13 +7100,7 @@ do
                 end
 
                 r._isSel = isSel
-                if isSel then
-                    r:SetBackdropColor(0.20, 0.16, 0.08, 0.88)
-                    r:SetBackdropBorderColor(0.86, 0.70, 0.32, 0.48)
-                else
-                    r:SetBackdropColor(0.05, 0.05, 0.08, 0.50)
-                    r:SetBackdropBorderColor(0.36, 0.30, 0.20, 0.18)
-                end
+                PS.PaintCardRow(r, isSel, false)
                 r:Show()
             else
                 r.zoneRec = nil
@@ -7100,10 +7368,12 @@ do
         searchEdit:SetPoint("TOPLEFT", stEndX + 4, -77)
         if searchEdit.SetAutoFocus then searchEdit:SetAutoFocus(false) end
         if searchEdit.SetFontObject and GameFontHighlightSmall then searchEdit:SetFontObject(GameFontHighlightSmall) end
-        PS.StyleBox(searchEdit, 0.65)
-        if searchEdit.SetTextInsets then searchEdit:SetTextInsets(6, 20, 0, 0) end
+        PS.StyleInput(searchEdit)
+        PS.ApplyFont(searchEdit, "R", 12)
+        if searchEdit.SetTextInsets then searchEdit:SetTextInsets(8, 20, 0, 0) end
         local ph = searchEdit:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-        ph:SetPoint("LEFT", 6, 0)
+        ph:SetPoint("LEFT", 8, 0)
+        PS.ApplyFont(ph, "R", 11.5)
         ph:SetText("Поиск вещи или инста...")
         local clearSearchBtn = CreateFrame("Button", nil, searchEdit)
         clearSearchBtn:SetSize(16, 16)
@@ -7163,6 +7433,7 @@ do
             r:SetSize(226, ZONE_ROW_H - 2)
             r:SetPoint("TOPLEFT", 4, -(i - 1) * ZONE_ROW_H - 4)
             r:SetBackdrop({ bgFile = "Interface\\Buttons\\WHITE8X8", edgeFile = "Interface\\Buttons\\WHITE8X8", edgeSize = 1 })
+            PS.StyleCardRow(r)
             local ic = r:CreateTexture(nil, "ARTWORK")
             ic:SetSize(22, 22)
             ic:SetPoint("LEFT", 4, 1)
@@ -7173,32 +7444,35 @@ do
             nm:SetPoint("TOPLEFT", ic, "TOPRIGHT", 5, 0)
             nm:SetPoint("RIGHT", r, "RIGHT", -38, 0)
             nm:SetJustifyH("LEFT")
+            PS.ApplyFont(nm, "B", 12)
             if nm.SetWordWrap then nm:SetWordWrap(false) end
             r.name = nm
 
             local pt = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
             pt:SetPoint("TOPRIGHT", -4, -3)
             pt:SetJustifyH("RIGHT")
+            PS.ApplyFont(pt, "B", 11.5)
             r.pctTxt = pt
 
             local sub = r:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-            sub:SetPoint("BOTTOMLEFT", ic, "BOTTOMRIGHT", 5, 1)
+            sub:SetPoint("BOTTOMLEFT", ic, "BOTTOMRIGHT", 5, 2)
             sub:SetPoint("RIGHT", r, "RIGHT", -4, 0)
             sub:SetJustifyH("LEFT")
+            PS.ApplyFont(sub, "R", 10.5)
             if sub.SetWordWrap then sub:SetWordWrap(false) end
             r.sub = sub
 
             local barBg = r:CreateTexture(nil, "BACKGROUND")
             barBg:SetHeight(2)
-            barBg:SetPoint("BOTTOMLEFT", 2, 1)
-            barBg:SetPoint("BOTTOMRIGHT", -2, 1)
-            barBg:SetTexture(0.08, 0.08, 0.12, 0.9)
-            local fill = r:CreateTexture(nil, "ARTWORK")
+            barBg:SetPoint("BOTTOMLEFT", 6, 2)
+            barBg:SetPoint("BOTTOMRIGHT", -6, 2)
+            barBg:SetTexture(0.06, 0.06, 0.09, 0.8)
+            local fill = r:CreateTexture(nil, "OVERLAY")
             fill:SetHeight(2)
-            fill:SetPoint("BOTTOMLEFT", 2, 1)
-            fill:SetTexture("Interface\\Buttons\\WHITE8X8")
+            fill:SetPoint("BOTTOMLEFT", 6, 2)
+            fill:SetTexture(PS.PbgTex("bar_fill", "Interface\\Buttons\\WHITE8X8"))
             r.fill = fill
-            r._barW = 222
+            r._barW = 214
 
             r:RegisterForClicks("LeftButtonUp")
             r:SetScript("OnClick", function(self)
@@ -7213,19 +7487,13 @@ do
                 RefreshExplorerItems()
             end)
             r:SetScript("OnEnter", function(self)
-                if not self._isSel then
+                if not self._isSel and not self._psRowBg then
                     self:SetBackdropColor(0.14, 0.12, 0.08, 0.78)
                     self:SetBackdropBorderColor(0.75, 0.60, 0.28, 0.35)
                 end
             end)
             r:SetScript("OnLeave", function(self)
-                if self._isSel then
-                    self:SetBackdropColor(0.20, 0.16, 0.08, 0.88)
-                    self:SetBackdropBorderColor(0.86, 0.70, 0.32, 0.48)
-                else
-                    self:SetBackdropColor(0.05, 0.05, 0.08, 0.50)
-                    self:SetBackdropBorderColor(0.36, 0.30, 0.20, 0.18)
-                end
+                PS.PaintCardRow(self, self._isSel, false)
             end)
             zoneRows[i] = r
         end
@@ -7673,6 +7941,7 @@ do
         local title = f:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
         title:SetPoint("TOPLEFT", 42, -13)
         title:SetText("|cfffce08cТоп рекомендаций по поглощению (AttuneParser)|r")
+        PS.ApplyFont(title, "H", 15.5)
 
         local closeBtn = CreateFrame("Button", nil, f)
         closeBtn:SetSize(24, 24)
@@ -8264,6 +8533,7 @@ do
         local title = f:CreateFontString(nil, "OVERLAY", "GameFontNormal")
         title:SetPoint("TOPLEFT", 34, -10)
         title:SetText("|cfffce08cАукцион: поглощение|r")
+        PS.ApplyFont(title, "H", 13.5)
 
         local closeBtn = CreateFrame("Button", nil, f)
         closeBtn:SetSize(22, 22)
@@ -10091,6 +10361,7 @@ function TTP.BuildServerCtrlPanel(parent, mainF)
         local fs = b:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
         fs:SetPoint("CENTER", 0, 0)
         fs:SetText(label)
+        PS.ApplyFont(fs, "B", math.min(12.5, math.max(10.5, math.floor((h or 20) * 0.54))))
         b.txt = fs
         if onClick then b:SetScript("OnClick", onClick) end
         if tipTitle then
