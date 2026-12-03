@@ -8,7 +8,7 @@
 TalorianTP = {}
 TalorianTP_DB = TalorianTP_DB or {}
 
-local TALORIAN_VERSION = "4.3.7"
+local TALORIAN_VERSION = "4.3.8"
 TalorianTP.VERSION = TALORIAN_VERSION
 local MAIN_W = 896
 local ADDON_PREFIX = "|cff38bdf8[Talorian]|r "
@@ -2203,6 +2203,41 @@ do
             PS.StyleBox(wrap, 0.72, false)
         end
     end
+    function PS.WireEditBox(eb, wrap)
+        if not eb then return end
+        local targetWrap = wrap or eb
+        if eb.EnableMouse then eb:EnableMouse(true) end
+        if eb.SetAutoFocus then eb:SetAutoFocus(false) end
+        if eb.SetFontObject and GameFontHighlightSmall then eb:SetFontObject(GameFontHighlightSmall) end
+        if eb.SetTextColor then eb:SetTextColor(0.95, 0.96, 0.98, 1) end
+        if wrap and wrap ~= eb and wrap.EnableMouse then
+            wrap:EnableMouse(true)
+            wrap:SetScript("OnMouseDown", function()
+                if eb.SetFocus then eb:SetFocus() end
+            end)
+        end
+        if eb.SetScript then
+            eb:SetScript("OnMouseDown", function(self)
+                if self.SetFocus then self:SetFocus() end
+            end)
+        end
+        if targetWrap and not targetWrap._psFocusRing then
+            local fr = CreateFrame("Frame", nil, targetWrap)
+            fr:SetAllPoints(targetWrap)
+            fr:SetBackdrop({ edgeFile = WHITE, edgeSize = 1 })
+            fr:SetBackdropBorderColor(0.94, 0.78, 0.34, 0.72)
+            fr:Hide()
+            targetWrap._psFocusRing = fr
+        end
+        if eb.HookScript then
+            eb:HookScript("OnEditFocusGained", function()
+                if targetWrap and targetWrap._psFocusRing then targetWrap._psFocusRing:Show() end
+            end)
+            eb:HookScript("OnEditFocusLost", function()
+                if targetWrap and targetWrap._psFocusRing then targetWrap._psFocusRing:Hide() end
+            end)
+        end
+    end
     function PS.AnchorSideTooltip(tt, row, winFrame)
         if not tt or not row then return end
         local wf = winFrame
@@ -3133,9 +3168,8 @@ do
         local bugEdit = CreateFrame("EditBox", "TalorianBugLinkEditBox", creditsBox)
         bugEdit:SetSize(250, 22)
         bugEdit:SetPoint("TOPLEFT", 12, -136)
-        if bugEdit.SetAutoFocus then bugEdit:SetAutoFocus(false) end
-        if bugEdit.SetFontObject and GameFontHighlightSmall then bugEdit:SetFontObject(GameFontHighlightSmall) end
         PS.StyleBox(bugEdit, 0.65)
+        PS.WireEditBox(bugEdit)
         if bugEdit.SetTextInsets then bugEdit:SetTextInsets(6, 6, 0, 0) end
         if bugEdit.SetText then bugEdit:SetText("https://t.me/sodooqie") end
         bugEdit:SetScript("OnEscapePressed", function(self) if self.ClearFocus then self:ClearFocus() end end)
@@ -6686,6 +6720,9 @@ do
         items = {},
         selMeta = nil,
         ownedMap = {},
+        scrollToSel = false,
+        targetItemId = nil,
+        hlItemId = nil,
     }
 
     local function GetAllExplorerZones()
@@ -6697,6 +6734,42 @@ do
             end
         end
         return out
+    end
+
+    local function FindExplorerDest(zoneId, zoneName)
+        local ap = rawget(_G, "AttuneParser")
+        local topId = (zoneId and ap and ap.Data and ap.Data.TopMap and ap.Data.TopMap[zoneId]) or zoneId
+        local pools = { RAID_DESTS, DUNGEONS_WOTLK, DUNGEONS_TBC, DUNGEONS_VANILLA }
+        if topId and topId > 0 then
+            for _, pool in ipairs(pools) do
+                for _, d in ipairs(pool) do
+                    if d.attune == topId or d.attune == zoneId then return d end
+                end
+            end
+        end
+        local qName = zoneName
+        if (not qName or qName == "") and topId and ap and ap.Data and ap.Data.Zones and ap.Data.Zones[topId] then
+            qName = ap.Data.Zones[topId].name
+        end
+        if qName and qName ~= "" then
+            local qNorm = TalorianTP_Norm(qName)
+            for _, pool in ipairs(pools) do
+                for _, d in ipairs(pool) do
+                    if TalorianTP_Norm(d.name or "") == qNorm or TalorianTP_Norm(d.short or "") == qNorm then
+                        return d
+                    end
+                end
+            end
+            for _, pool in ipairs(pools) do
+                for _, d in ipairs(pool) do
+                    local dn = TalorianTP_Norm(d.name or "")
+                    if dn ~= "" and (dn:find(qNorm, 1, true) or qNorm:find(dn, 1, true)) then
+                        return d
+                    end
+                end
+            end
+        end
+        return nil
     end
 
     local function BuildOwnedMap()
@@ -6911,7 +6984,8 @@ do
                         end
                     end
                     local gNm, gLk, gQ, gIl, _, _, _, _, _, gIc = GetItemInfo(eid)
-                    iName = gNm or iName or (rec.name and rec.name ~= "" and rec.name) or ("Предмет #" .. eid)
+                    local realG = (gNm and gNm ~= "" and not gNm:find("^Item_%d+$")) and gNm or nil
+                    iName = realG or iName or (rec.name and rec.name ~= "" and rec.name) or gNm or ("Предмет #" .. eid)
                     iLink = gLk or iLink or ("item:" .. eid .. ":0:0:0:0:0:" .. tostring(sfx) .. ":0:80")
                     iQual = gQ or iQual or rec.quality or 4
                     iIlvl = (rec.ilvl and rec.ilvl > 0 and rec.ilvl) or gIl or iIlvl or 0
@@ -6922,7 +6996,7 @@ do
 
                     local matchQ = true
                     if qNorm then
-                        local hay = TalorianTP_Norm(iName .. " " .. (srcText or "") .. " " .. (dTag or ""))
+                        local hay = TalorianTP_Norm(iName .. " " .. (rec.name or "") .. " " .. (srcText or "") .. " " .. (dTag or ""))
                         matchQ = hay:find(qNorm, 1, true) ~= nil
                     end
 
@@ -7005,7 +7079,23 @@ do
 
         local sf = f.itemScroll
         local rows = f.itemRows
-        if sf and sf.SyncCount then
+        if expState.targetItemId then
+            local targetIdx = nil
+            for idx, it in ipairs(items) do
+                if it.id == expState.targetItemId then targetIdx = idx; break end
+            end
+            expState.hlItemId = expState.targetItemId
+            expState.targetItemId = nil
+            if targetIdx and sf and sf.SetTotal then
+                local tOff = math.max(0, math.min(math.max(0, #items - #rows), targetIdx - 3))
+                sf._skipRender = true
+                sf:SetTotal(#items, false)
+                if tOff > 0 and sf._ScrollTo then sf._ScrollTo(tOff) end
+                sf._skipRender = false
+            elseif sf and sf.SyncCount then
+                sf:SyncCount(#items)
+            end
+        elseif sf and sf.SyncCount then
             sf:SyncCount(#items)
         else
             FauxScrollFrame_Update(sf, #items, #rows, ITEM_ROW_H)
@@ -7042,7 +7132,12 @@ do
                     r.gain:SetText((it.remainStats > 0) and ("|cff38bdf8+" .. FormatStatValue(it.remainStats) .. " стат.|r") or (it.isRand and "|cffaaaaaaсуффикс|r" or ""))
                 end
 
-                r.bg:SetTexture(0.00, 0.00, 0.00, (i % 2 == 0) and 0.44 or 0.24)
+                local isHl = (expState.hlItemId and it.id == expState.hlItemId)
+                if isHl then
+                    r.bg:SetTexture(0.32, 0.24, 0.08, 0.65)
+                else
+                    r.bg:SetTexture(0.00, 0.00, 0.00, (i % 2 == 0) and 0.44 or 0.24)
+                end
                 r:Show()
             else
                 r.itemData = nil
@@ -7058,7 +7153,22 @@ do
         local zones = expState.zones
         local rows = f.zoneRows
         local sf = f.zoneScroll
-        if sf and sf.SyncCount then
+        if expState.scrollToSel and expState.selZoneName then
+            local selIdx = nil
+            for idx, z in ipairs(zones) do
+                if z.dest.name == expState.selZoneName then selIdx = idx; break end
+            end
+            expState.scrollToSel = false
+            if selIdx and sf and sf.SetTotal then
+                local zOff = math.max(0, math.min(math.max(0, #zones - #rows), selIdx - 4))
+                sf._skipRender = true
+                sf:SetTotal(#zones, false)
+                if zOff > 0 and sf._ScrollTo then sf._ScrollTo(zOff) end
+                sf._skipRender = false
+            elseif sf and sf.SyncCount then
+                sf:SyncCount(#zones)
+            end
+        elseif sf and sf.SyncCount then
             sf:SyncCount(#zones)
         else
             FauxScrollFrame_Update(sf, #zones, #rows, ZONE_ROW_H)
@@ -7166,7 +7276,7 @@ do
         end
 
         -- Если при поиске введен текст названия инста, подберем подходящий инст
-        if qNorm then
+        if qNorm and not expState.preserveSel then
             local exactZone
             for _, z in ipairs(list) do
                 if TalorianTP_Norm(z.dest.name .. " " .. (z.dest.short or "")):find(qNorm, 1, true) then
@@ -7178,6 +7288,7 @@ do
                 expState.selZoneName = exactZone
             end
         end
+        expState.preserveSel = false
         local selFound = false
         for _, z in ipairs(list) do
             if z.dest.name == expState.selZoneName then selFound = true; break end
@@ -7329,6 +7440,7 @@ do
                 if type(FauxScrollFrame_SetOffset) == "function" then FauxScrollFrame_SetOffset(f.itemScroll, 0) end
             end
         end
+        f.ResetScrolls = ResetExplorerScrolls
 
         local kindBtns, nextX = CreateFilterRow(f, EXP_KIND_BTNS, -52, 16, function(id)
             expState.kind = id
@@ -7366,11 +7478,10 @@ do
         local searchEdit = CreateFrame("EditBox", "TalorianExplorerSearchBox", f)
         searchEdit:SetSize(792 - (stEndX + 4), 21)
         searchEdit:SetPoint("TOPLEFT", stEndX + 4, -77)
-        if searchEdit.SetAutoFocus then searchEdit:SetAutoFocus(false) end
-        if searchEdit.SetFontObject and GameFontHighlightSmall then searchEdit:SetFontObject(GameFontHighlightSmall) end
         PS.StyleInput(searchEdit)
+        PS.WireEditBox(searchEdit)
         PS.ApplyFont(searchEdit, "R", 12)
-        if searchEdit.SetTextInsets then searchEdit:SetTextInsets(8, 20, 0, 0) end
+        if searchEdit.SetTextInsets then searchEdit:SetTextInsets(8, 22, 0, 0) end
         local ph = searchEdit:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
         ph:SetPoint("LEFT", 8, 0)
         PS.ApplyFont(ph, "R", 11.5)
@@ -7378,26 +7489,36 @@ do
         local clearSearchBtn = CreateFrame("Button", nil, searchEdit)
         clearSearchBtn:SetSize(16, 16)
         clearSearchBtn:SetPoint("RIGHT", -3, 0)
+        if clearSearchBtn.SetFrameLevel and searchEdit.GetFrameLevel then
+            clearSearchBtn:SetFrameLevel((searchEdit:GetFrameLevel() or 1) + 2)
+        end
         local csT = clearSearchBtn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
         csT:SetPoint("CENTER", 0, 0)
         csT:SetText("|cff94a3b8x|r")
         clearSearchBtn:Hide()
         clearSearchBtn:SetScript("OnClick", function()
+            f._suppressSearch = true
             searchEdit:SetText("")
+            f._suppressSearch = false
             expState.query = ""
             ph:Show()
             clearSearchBtn:Hide()
+            if searchEdit.ClearFocus then searchEdit:ClearFocus() end
             ResetExplorerScrolls()
             RefreshExplorerAll(false)
         end)
         searchEdit:SetScript("OnEscapePressed", function(self) if self.ClearFocus then self:ClearFocus() end end)
+        searchEdit:SetScript("OnEnterPressed", function(self) if self.ClearFocus then self:ClearFocus() end end)
         searchEdit:SetScript("OnTextChanged", function(self)
             local txt = self:GetText() or ""
             expState.query = txt
             if txt ~= "" then ph:Hide(); clearSearchBtn:Show() else ph:Show(); clearSearchBtn:Hide() end
+            if f._suppressSearch then return end
             ResetExplorerScrolls()
             RefreshExplorerAll(false)
         end)
+        f.searchPh = ph
+        f.clearSearchBtn = clearSearchBtn
         f:HookScript("OnHide", function()
             if searchEdit.ClearFocus then searchEdit:ClearFocus() end
             PlaySound("igCharacterInfoClose")
@@ -7478,6 +7599,7 @@ do
             r:SetScript("OnClick", function(self)
                 if not self.zoneRec then return end
                 expState.selZoneName = self.zoneRec.dest.name
+                expState.hlItemId = nil
                 if f.itemScroll then
                     f.itemScroll.offset = 0
                     f.itemScroll._offset = 0
@@ -7648,10 +7770,30 @@ do
                     pcall(DressUpItemLink, it.link)
                     local df = rawget(_G, "DressUpFrame")
                     if df and df:IsShown() then RaiseFrameFront(df) end
+                    return
+                end
+                local activeChat = (type(ChatEdit_GetActiveWindow) == "function") and ChatEdit_GetActiveWindow()
+                if IsShiftKeyDown() or (IsModifiedClick and IsModifiedClick("CHATLINK")) or activeChat then
+                    if ap and type(ap.InsertItemLink) == "function" then
+                        ap:InsertItemLink(it.id, it.link, it.name, it.quality)
+                    elseif it.link and type(ChatEdit_InsertLink) == "function" then
+                        ChatEdit_InsertLink(it.link)
+                    end
+                    return
+                end
+                if it.link and type(SetItemRef) == "function" then
+                    pcall(SetItemRef, it.link, it.link, "LeftButton")
+                    local ir = rawget(_G, "ItemRefTooltip")
+                    if ir and ir:IsShown() then RaiseFrameFront(ir) end
+                elseif it.link and _G.ItemRefTooltip and type(_G.ItemRefTooltip.SetHyperlink) == "function" then
+                    _G.ItemRefTooltip:SetOwner(UIParent, "ANCHOR_PRESERVE")
+                    pcall(_G.ItemRefTooltip.SetHyperlink, _G.ItemRefTooltip, it.link)
+                    if ap and type(ap.AppendSourcesLines) == "function" then
+                        ap:AppendSourcesLines(_G.ItemRefTooltip, it.id, 6)
+                    end
+                    _G.ItemRefTooltip:Show()
                 elseif ap and type(ap.InsertItemLink) == "function" then
                     ap:InsertItemLink(it.id, it.link, it.name, it.quality)
-                elseif it.link and type(ChatEdit_InsertLink) == "function" then
-                    ChatEdit_InsertLink(it.link)
                 end
             end)
             itemRows[i] = r
@@ -7660,7 +7802,7 @@ do
 
         local footerTxt = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
         footerTxt:SetPoint("BOTTOMLEFT", 16, 16)
-        footerTxt:SetText("|cff94a3b8Подсказка: наведите на вещь для подробностей | ЛКМ / Shift+ЛКМ: в чат | Ctrl+ЛКМ: примерить | ПКМ: источник|r")
+        footerTxt:SetText("|cff94a3b8Подсказка: наведите или ЛКМ: осмотр | Shift+ЛКМ: в чат | Ctrl+ЛКМ: примерить | ПКМ: источник|r")
 
         f:Hide()
         analysisFrame = f
@@ -7673,13 +7815,77 @@ do
         end
     end
 
+    function TalorianTP_OpenAnalysisForZone(zoneId, zoneName, opts)
+        opts = opts or {}
+        local f = CreateAnalysisWindow()
+        local dest = FindExplorerDest(zoneId, zoneName)
+        if not dest and not zoneId and TalorianTP_DB and TalorianTP_DB.targetRaid then
+            dest = FindExplorerDest(nil, TalorianTP_DB.targetRaid)
+        end
+
+        expState.kind = "all"
+        expState.era = "all"
+        expState.diff = (opts.diffId and opts.diffId > 0) and opts.diffId or 0
+        expState.query = opts.query or ""
+
+        if opts.status then
+            expState.status = opts.status
+        elseif opts.itemId or (opts.query and opts.query ~= "") then
+            expState.status = "all"
+        elseif dest and dest.attune then
+            local ap = rawget(_G, "AttuneParser")
+            local za = (ap and ap.GetZoneAnalysis) and ap:GetZoneAnalysis(dest.attune, {
+                diffId = (expState.diff > 0) and expState.diff or nil,
+                isRaid = dest.isRaid, exp = dest.exp, scope = "hero",
+            }) or nil
+            if za and ((za.newCount or 0) + (za.forgeCount or 0)) == 0 then
+                expState.status = "all"
+            else
+                expState.status = "need"
+            end
+        else
+            expState.status = "need"
+        end
+
+        if dest then
+            expState.selZoneName = dest.name
+            expState.preserveSel = true
+        elseif TalorianTP_DB and TalorianTP_DB.targetRaid then
+            expState.selZoneName = TalorianTP_DB.targetRaid
+        end
+        expState.scrollToSel = true
+        expState.targetItemId = opts.itemId or nil
+        expState.hlItemId = opts.itemId or nil
+
+        if f.searchEdit then
+            f._suppressSearch = true
+            f.searchEdit:SetText(expState.query)
+            if f.searchPh then
+                if expState.query ~= "" then f.searchPh:Hide() else f.searchPh:Show() end
+            end
+            if f.clearSearchBtn then
+                if expState.query ~= "" then f.clearSearchBtn:Show() else f.clearSearchBtn:Hide() end
+            end
+            f._suppressSearch = false
+        end
+
+        if f.ResetScrolls then f.ResetScrolls() end
+        f:Show()
+        RaiseFrameFront(f)
+        RefreshExplorerAll(true)
+        return true
+    end
+
     function TalorianTP_ToggleAnalysisWindow()
         local f = CreateAnalysisWindow()
         if f:IsShown() then
             f:Hide()
         else
             local curTgt = TalorianTP_DB and TalorianTP_DB.targetRaid
-            if curTgt then expState.selZoneName = curTgt end
+            if curTgt then
+                expState.selZoneName = curTgt
+                expState.scrollToSel = true
+            end
             f:Show()
             RaiseFrameFront(f)
             RefreshExplorerAll(true)
