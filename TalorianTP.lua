@@ -1,5 +1,5 @@
 --[[
-    TalorianTP v4.3.3 (WoW Prime)
+    TalorianTP v4.3.4 (WoW Prime)
     Автоматический телепорт и помощник спутника Талориана.
     Полная поддержка кириллицы UTF-8, навигации по госсип-меню WoW Prime,
     модульной настройки блоков UI, базы предметов TalorianLootDB и интеграции с AttuneParser.
@@ -8,7 +8,7 @@
 TalorianTP = {}
 TalorianTP_DB = TalorianTP_DB or {}
 
-local TALORIAN_VERSION = "4.3.3"
+local TALORIAN_VERSION = "4.3.4"
 TalorianTP.VERSION = TALORIAN_VERSION
 local MAIN_W = 896
 local ADDON_PREFIX = "|cff38bdf8[Talorian]|r "
@@ -2163,6 +2163,135 @@ do
         end
         return sf
     end
+
+    local PRIME_TEX_DIR = "Interface\\AddOns\\PrimeHub\\tex\\"
+    local primeTexCache = {}
+    function PS.CheckPrimeTex(rel)
+        if not rel or rel == "" then return false end
+        if primeTexCache[rel] ~= nil then return primeTexCache[rel] end
+        local ok = false
+        if UIParent and UIParent.CreateTexture then
+            local probe = UIParent:CreateTexture(nil, "BACKGROUND")
+            if probe and probe.SetTexture then
+                local setOk = probe:SetTexture(PRIME_TEX_DIR .. rel)
+                ok = (setOk and probe.GetTexture and probe:GetTexture() ~= nil) and true or false
+                probe:SetTexture(nil)
+            end
+            if probe and probe.Hide then probe:Hide() end
+        end
+        primeTexCache[rel] = ok
+        return ok
+    end
+    function PS.PrimeTex(rel, fallback)
+        if PS.CheckPrimeTex(rel) then
+            return PRIME_TEX_DIR .. rel
+        end
+        return fallback
+    end
+    function PS.ApplyCleanCrop(tex, path)
+        if not tex or not tex.SetTexCoord then return end
+        if type(path) == "string" and path:find("PrimeHub\\tex\\", 1, true) then
+            tex:SetTexCoord(0, 1, 0, 1)
+        else
+            tex:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+        end
+    end
+    function PS.AttachBtnIcon(btn, primeRel, fallbackIcon, iconSz)
+        if not btn then return nil end
+        local sz = iconSz or 14
+        local texPath = PS.PrimeTex(primeRel, fallbackIcon)
+        if not texPath then return nil end
+        local lbl = btn.txt or btn.label
+        local ic = btn._psIcon
+        if not ic then
+            ic = btn:CreateTexture(nil, "ARTWORK")
+            ic:SetSize(sz, sz)
+            ic:SetPoint("LEFT", btn, "LEFT", 6, 0)
+            btn._psIcon = ic
+            if lbl then
+                lbl:ClearAllPoints()
+                lbl:SetPoint("LEFT", ic, "RIGHT", 4, 0)
+                lbl:SetPoint("RIGHT", btn, "RIGHT", -5, 0)
+                lbl:SetJustifyH("CENTER")
+            end
+        end
+        ic:SetTexture(texPath)
+        PS.ApplyCleanCrop(ic, texPath)
+        return ic
+    end
+    function PS.MakeMedallion(parent, size, primeRel, fallbackIcon, withGlow)
+        local sz = size or 28
+        local f = CreateFrame("Frame", nil, parent)
+        f:SetSize(sz, sz)
+        local hasPrimeFrame = PS.CheckPrimeTex("slot_back") and PS.CheckPrimeTex("slot_ring")
+        local texPath = PS.PrimeTex(primeRel, fallbackIcon)
+        if hasPrimeFrame then
+            local back = f:CreateTexture(nil, "BACKGROUND")
+            back:SetTexture(PRIME_TEX_DIR .. "slot_back")
+            back:SetAllPoints(f)
+            f._back = back
+            if withGlow and PS.CheckPrimeTex("glow_round") then
+                local gl = f:CreateTexture(nil, "BORDER")
+                gl:SetTexture(PRIME_TEX_DIR .. "glow_round")
+                gl:SetBlendMode("ADD")
+                gl:SetSize(sz + 14, sz + 14)
+                gl:SetPoint("CENTER", f, "CENTER", 0, 0)
+                gl:SetAlpha(0.28)
+                f._glow = gl
+            end
+            local ic = f:CreateTexture(nil, "ARTWORK")
+            local inner = math.max(12, math.floor(sz * 0.66 + 0.5))
+            ic:SetSize(inner, inner)
+            ic:SetPoint("CENTER", f, "CENTER", 0, 0)
+            if texPath then
+                ic:SetTexture(texPath)
+                PS.ApplyCleanCrop(ic, texPath)
+            end
+            f.icon = ic
+            local ov = CreateFrame("Frame", nil, f)
+            ov:SetAllPoints(f)
+            local ring = ov:CreateTexture(nil, "OVERLAY")
+            ring:SetTexture(PRIME_TEX_DIR .. "slot_ring")
+            ring:SetAllPoints(ov)
+            f._ring = ring
+        else
+            PS.StyleBox(f, 0.85, true)
+            local ic = f:CreateTexture(nil, "ARTWORK")
+            ic:SetPoint("TOPLEFT", f, "TOPLEFT", 2, -2)
+            ic:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -2, 2)
+            if texPath then
+                ic:SetTexture(texPath)
+                PS.ApplyCleanCrop(ic, texPath)
+            end
+            f.icon = ic
+        end
+        return f
+    end
+    function PS.StyleCheck(chk, mark, on)
+        if not chk then return end
+        local hasPrimeChk = PS.CheckPrimeTex("ic_check_s")
+        if hasPrimeChk and not chk._primeChkTex then
+            local ct = chk:CreateTexture(nil, "OVERLAY")
+            ct:SetSize(13, 13)
+            ct:SetPoint("CENTER", chk, "CENTER", 0, 0)
+            ct:SetTexture(PRIME_TEX_DIR .. "ic_check_s")
+            ct:SetVertexColor(0.42, 0.96, 0.50, 1)
+            chk._primeChkTex = ct
+        end
+        if on then
+            PS.StyleBox(chk, 0.80, true)
+            if chk._primeChkTex then
+                chk._primeChkTex:Show()
+                if mark then mark:SetText("") end
+            elseif mark then
+                mark:SetText("|cff40ff40V|r")
+            end
+        else
+            PS.StyleBox(chk, 0.55, false)
+            if chk._primeChkTex then chk._primeChkTex:Hide() end
+            if mark then mark:SetText("") end
+        end
+    end
     TalorianTP.Skin = PS
 end
 
@@ -2240,67 +2369,67 @@ do
         {
             key = "modeBar",
             title = "Панель режимов (Телепорт / Баффер / Банк / Магазин / Аукцион)",
-            desc = "Верхние переключатели взаимодействия с Талорианом. Скройте, если используете аддон только для телепорта.",
+            desc = "Верхние кнопки выбора услуги у спутника Талориан. Скройте, если пользуетесь окном только ради телепортов.",
             default = true,
         },
         {
             key = "diffBar",
-            title = "Панель сложности и быстрые рейды",
-            desc = "Кнопки 10/25 об/гер (и 5 об/гер), 4 быстрых слота (ЦЛК, ИК, РС, Накс) и +4M. Скройте для чистого списка локаций.",
+            title = "Выбор сложности и 4 быстрых рейда",
+            desc = "Сложность рейда/подземелья (Обычн./Героич., 10/25 чел.) и быстрые слоты (ЦЛК, ИК, РС, Накс) + кнопка 4 макросов.",
             default = true,
         },
         {
             key = "cardProgress",
-            title = "Прогресс освоения и статы на карточках",
-            desc = "Проценты, число новых/ковочных вещей, прирост статов и полоска прогресса. Отключите для максимально легкого вида.",
+            title = "Прогресс поглощения и статы на карточках",
+            desc = "Показывает на карточках инстов процент изучения, сколько новых/ковочных вещей осталось и сколько статов они дадут.",
             default = true,
         },
         {
             key = "headerUtils",
-            title = "Кнопки шапки (Сброс КД, Бинд, Вкл/Выкл)",
-            desc = "Кнопки «Сброс КД (.in un all)», быстрая переназначка клавиши бинда и переключатель работы аддона.",
+            title = "Кнопки в шапке (Сброс КД, Клавиша, Вкл/Выкл)",
+            desc = "Кнопка сброса сохранений инстов (.in un all), настройка горячей клавиши взаимодействия и выключатель аддона.",
             default = true,
         },
         {
             key = "bottomTools",
-            title = "Нижняя панель инструментов и статуса",
-            desc = "Строка бинда и кнопки внизу окна: «Атлас и Топ», «Вещи по инстам» и кнопка быстрого макроса цели.",
+            title = "Нижняя панель инструментов и подсказки",
+            desc = "Показывает текущую клавишу и статус Талориана, а также кнопки «Атлас и Топ», «Вещи по инстам» и «Создать макрос».",
             default = true,
         },
         {
             key = "tabServer",
             title = "Вкладка «Спутники и Наборы»",
-            desc = "Серверная панель: баффы помощника, спутники, сейф золота, Талисман на голову, пресеты билдов и указатель цели.",
+            desc = "Отдельная вкладка с управлением баффами помощника, дополнительными спутниками, сейфом золота, Талисманом, билдами и стрелкой.",
             default = true,
         },
         {
             key = "srvCol1",
             title = "  - Спутники: Баффы, Питомцы и Сейф золота",
-            desc = "Левая колонка вкладки «Спутники»: баффы Талориана, доп. спутники, автопризыв и быстрые переводы в сейф.",
+            desc = "Левая колонка вкладки «Спутники»: выбор автобаффов Талориана, питомцы-помощники и быстрые переводы золота в сейф.",
             default = true,
         },
         {
             key = "srvCol2",
             title = "  - Спутники: Талисман, Сложность и Счетчик",
-            desc = "Средняя колонка вкладки «Спутники»: наборы Талисмана на голову, сложность данжей (Титанич./Эпох.) и DPS/Paragon-метр.",
+            desc = "Средняя колонка: быстрые наборы Талисмана на голову (Путь/Торг), доп. сложность данжей (+опыт) и счетчик урона/Paragon.",
             default = true,
         },
         {
             key = "srvCol3",
             title = "  - Спутники: Билды и Указатель цели",
-            desc = "Правая колонка вкладки «Спутники»: 3 слота сохранения талантов/ковки, 3D-стрелка к цели и подсветка цели/фокуса.",
+            desc = "Правая колонка: 3 ячейки для быстрого переключения талантов с ковкой, 3D-стрелка к цели и подсветка выбранной цели.",
             default = true,
         },
         {
             key = "minimapBtn",
-            title = "Кнопка у миникарты",
-            desc = "Значок Talorian вокруг миникарты (главное окно всегда доступно по команде /ttp).",
+            title = "Значок у миникарты",
+            desc = "Круглая иконка Talorian у миникарты (главное окно всегда можно открыть командой /ttp).",
             default = true,
         },
         {
             key = "auctionTrade",
-            title = "Помощник ковки на аукционе",
-            desc = "Кнопка и окно фильтрации непоглощенных и недокованных вещей на аукционе.",
+            title = "Подсказки ковки на аукционе",
+            desc = "Кнопка и боковое окно на аукционе с фильтром непоглощенных и недокованных лотов.",
             default = true,
         },
     }
@@ -2451,13 +2580,10 @@ do
         end
         function row:UpdateState()
             local on = getFn()
+            PS.StyleCheck(chk, mk, on)
             if on then
-                mk:SetText("|cff40ff40V|r")
-                PS.StyleBox(chk, 0.80, true)
                 txt:SetTextColor(0.95, 0.95, 0.95)
             else
-                mk:SetText("")
-                PS.StyleBox(chk, 0.55, false)
                 txt:SetTextColor(0.62, 0.66, 0.72)
             end
         end
@@ -2501,9 +2627,10 @@ do
         sDesc:SetJustifyH("LEFT")
         sDesc:SetText("|cff94a3b8Отключайте лишние блоки интерфейса в реальном времени или создавайте макросы в /macro.|r")
 
-        local wizardBtn = CreateSimpleBtn(sp, nil, nil, 240, 26, "|cffffd200Мастер выбора блоков (первый запуск)|r", "gold", function()
+        local wizardBtn = CreateSimpleBtn(sp, nil, nil, 250, 26, "|cffffd200Мастер настройки блоков интерфейса|r", "gold", function()
             TalorianTP:ShowOnboardingWizard(true)
-        end, "Открывает удобное окно с подробным описанием каждого блока и быстрыми пресетами.")
+        end, "Открывает понятный список всех панелей и вкладок с описанием и готовыми наборами.")
+        PS.AttachBtnIcon(wizardBtn, "ii_faq", "Interface\\Icons\\INV_Misc_QuestionMark", 14)
         wizardBtn:SetPoint("TOPRIGHT", sp, "TOPRIGHT", -2, -6)
 
         local function AddDiv(p, y, pad, isGold)
@@ -2723,15 +2850,18 @@ do
         PS.ApplyWindow(wf)
         RegisterSpecialFrame("TalorianOnboardingFrame")
 
+        local wEmblem = PS.MakeMedallion(wf, 28, "hi_qnav", "Interface\\Icons\\Spell_Arcane_TeleportMoonglade", true)
+        wEmblem:SetPoint("TOPLEFT", wf, "TOPLEFT", 14, -12)
+
         local wTitle = wf:CreateFontString(nil, "OVERLAY", "GameFontHighlightLarge")
-        wTitle:SetPoint("TOPLEFT", 16, -14)
-        wTitle:SetText("|cfffce08cДобро пожаловать в TalorianTP v" .. TALORIAN_VERSION .. "|r")
+        wTitle:SetPoint("TOPLEFT", 50, -11)
+        wTitle:SetText("|cfffce08cНастройка интерфейса TalorianTP v" .. TALORIAN_VERSION .. "|r")
 
         local wSub = wf:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-        wSub:SetPoint("TOPLEFT", 16, -34)
-        wSub:SetPoint("TOPRIGHT", -46, -34)
+        wSub:SetPoint("TOPLEFT", 50, -31)
+        wSub:SetPoint("TOPRIGHT", -46, -31)
         wSub:SetJustifyH("LEFT")
-        wSub:SetText("|cffc8bea8Выберите, какие блоки показывать в окне (изменения видны сразу). Вернуться можно в Настройках или по команде /ttp blocks.|r")
+        wSub:SetText("|cffc8bea8Отметьте нужные панели и вкладки (изменения применяются сразу). Открыть позже: Настройки или /ttp blocks.|r")
 
         local wClose = CreateFrame("Button", nil, wf)
         wClose:SetSize(24, 24)
@@ -2828,13 +2958,7 @@ do
                     local on = TalorianTP:IsBlockEnabled(def.key)
                     r.ttl:SetText(on and ("|cffffd200" .. def.title .. "|r") or ("|cff7c8594" .. def.title .. " (скрыт)|r"))
                     r.dsc:SetText(def.desc or "")
-                    if on then
-                        r.mk:SetText("|cff40ff40V|r")
-                        PS.StyleBox(r.chk, 0.80, true)
-                    else
-                        r.mk:SetText("")
-                        PS.StyleBox(r.chk, 0.55, false)
-                    end
+                    PS.StyleCheck(r.chk, r.mk, on)
                     r:Show()
                 else
                     r._def = nil
@@ -2908,13 +3032,17 @@ local function InitTalorianUI()
     RegisterSpecialFrame("TalorianMainFrame")
 
     -- Заголовок
+    local emblem = PS.MakeMedallion(f, 30, "hi_qnav", "Interface\\Icons\\Spell_Arcane_TeleportMoonglade", true)
+    emblem:SetPoint("TOPLEFT", 14, -10)
+    f.emblem = emblem
+
     local title = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightLarge")
-    title:SetPoint("TOPLEFT", 16, -14)
-    title:SetText("|cfffce08cTalorian|r")
+    title:SetPoint("TOPLEFT", 52, -10)
+    title:SetText("|cfffce08cTalorianTP|r")
     f.title = title
 
     local subTarget = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    subTarget:SetPoint("TOPLEFT", 16, -34)
+    subTarget:SetPoint("TOPLEFT", 52, -30)
     f.subTarget = subTarget
 
     function f:UpdateHeaderTarget()
@@ -2996,6 +3124,7 @@ local function InitTalorianUI()
         f:UpdateStatusButton()
         if f.UpdateStatusNote then f:UpdateStatusNote() end
         if f.RefreshButtons then f:RefreshButtons() end
+        if minimapButton and minimapButton.UpdateVisualState then minimapButton:UpdateVisualState() end
         local st = TalorianTP_DB.enabled and "|cff00ff88включен|r" or "|cffff4444выключен|r"
         DEFAULT_CHAT_FRAME:AddMessage(ADDON_PREFIX .. "Аддон " .. st)
     end)
@@ -3061,11 +3190,11 @@ local function InitTalorianUI()
     modeLabel:SetText("|cffc8bea8Режим:|r")
 
     local modes = {
-        { id = "teleport", label = "Телепорт", icon = "Interface\\Icons\\Spell_Arcane_TeleportMoonglade" },
-        { id = "buffer",   label = "Баффер",   icon = "Interface\\Icons\\Spell_Holy_GreaterBlessingofKings" },
-        { id = "bank",     label = "Банк",     icon = "Interface\\Icons\\INV_Box_02" },
-        { id = "shop",     label = "Магазин",  icon = "Interface\\GossipFrame\\VendorGossipIcon" },
-        { id = "auction",  label = "Аукцион",  icon = "Interface\\Icons\\INV_Misc_Coin_02" },
+        { id = "teleport", label = "Телепорт", prime = "hi_qnav_s",   icon = "Interface\\Icons\\Spell_Arcane_TeleportMoonglade", tip = "При открытии диалога Талориана сразу выбирает выбранный рейд, подземелье или столицу." },
+        { id = "buffer",   label = "Баффер",   prime = "ii_perks",    icon = "Interface\\Icons\\Spell_Holy_GreaterBlessingofKings", tip = "Переключает Талориана на меню баффов помощника." },
+        { id = "bank",     label = "Банк",     prime = "hi_bvault_s", icon = "Interface\\Icons\\INV_Box_02", tip = "Открывает ваш личный банк через диалог со спутником." },
+        { id = "shop",     label = "Магазин",  prime = "hi_store_s",  icon = "Interface\\GossipFrame\\VendorGossipIcon", tip = "Открывает торговца и починку экипировки у Талориана." },
+        { id = "auction",  label = "Аукцион",  prime = "ii_vip",      icon = "Interface\\Icons\\INV_Misc_Coin_02", tip = "Открывает окно аукциона через спутника в любом месте." },
     }
     f.modeBtns = {}
     local modeX = 64
@@ -3080,10 +3209,12 @@ local function InitTalorianUI()
         mb:SetAttribute("macrotext", BuildTalorianSecureMacro(true))
         mb:RegisterForClicks("LeftButtonUp")
 
+        local modeTex = PS.PrimeTex(m.prime, m.icon)
         local ic = mb:CreateTexture(nil, "ARTWORK")
         ic:SetSize(16, 16)
         ic:SetPoint("LEFT", 6, 0)
-        ic:SetTexture(m.icon)
+        ic:SetTexture(modeTex)
+        PS.ApplyCleanCrop(ic, modeTex)
         mb.icon = ic
 
         local txt = mb:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
@@ -3103,9 +3234,14 @@ local function InitTalorianUI()
                 CheckAndMarkTalorian()
             end
         end)
-        mb:SetScript("OnEnter", function()
+        mb:SetScript("OnEnter", function(self)
             SummonTalorianIfNeeded()
+            GameTooltip:SetOwner(self, "ANCHOR_TOP")
+            GameTooltip:SetText("|cffffd200Режим: " .. m.label .. "|r")
+            GameTooltip:AddLine(m.tip, 0.9, 0.9, 0.9, true)
+            GameTooltip:Show()
         end)
+        mb:SetScript("OnLeave", function() GameTooltip:Hide() end)
         table.insert(f.modeBtns, mb)
         modeX = modeX + 122
     end
@@ -3755,10 +3891,16 @@ local function InitTalorianUI()
         btn:RegisterForClicks("LeftButtonUp")
 
         local ic = btn:CreateTexture(nil, "ARTWORK")
-        ic:SetSize(30, 30)
-        ic:SetPoint("LEFT", 5, 0)
+        ic:SetSize(28, 28)
+        ic:SetPoint("LEFT", 6, 0)
         ic:SetTexCoord(0.08, 0.92, 0.08, 0.92)
         btn.icon = ic
+
+        local icRim = CreateFrame("Frame", nil, btn)
+        icRim:SetPoint("TOPLEFT", ic, "TOPLEFT", -1, 1)
+        icRim:SetPoint("BOTTOMRIGHT", ic, "BOTTOMRIGHT", 1, -1)
+        icRim:SetBackdrop({ edgeFile = "Interface\\Buttons\\WHITE8X8", edgeSize = 1 })
+        icRim:SetBackdropBorderColor(0.55, 0.44, 0.22, 0.85)
 
         local t = btn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
         t:SetPoint("TOPLEFT", ic, "TOPRIGHT", 6, -1)
@@ -4317,25 +4459,26 @@ local function InitTalorianUI()
     f.createDestMacroBtn = createDestMacroBtn
 
     local analysisBtn = CreateFrame("Button", nil, statusBar)
-    analysisBtn:SetSize(124, 22)
+    analysisBtn:SetSize(134, 22)
     analysisBtn:SetPoint("RIGHT", createDestMacroBtn, "LEFT", -6, 0)
     PS.StyleBtn(analysisBtn, "dark")
     local abTxt = analysisBtn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     abTxt:SetPoint("CENTER", 0, 0)
     abTxt:SetText("|cfff7dfb5Вещи по инстам|r")
     analysisBtn.txt = abTxt
+    PS.AttachBtnIcon(analysisBtn, "ii_world", "Interface\\Icons\\INV_Misc_Map_01", 13)
     analysisBtn:SetScript("OnClick", function() if TalorianTP_ToggleAnalysisWindow then TalorianTP_ToggleAnalysisWindow() end end)
     analysisBtn:SetScript("OnEnter", function(self)
         GameTooltip:SetOwner(self, "ANCHOR_TOP")
         GameTooltip:ClearLines()
         GameTooltip:AddLine("Вещи по рейдам и подземельям", 1, 0.82, 0)
-        GameTooltip:AddLine("Интерактивный просмотр предметов инстов, статуса ковки, боссов, статов и ссылок в чат.", 0.9, 0.9, 0.9, true)
+        GameTooltip:AddLine("Просмотр списка добычи по каждому инсту, процента ковки и прибавки характеристик.", 0.9, 0.9, 0.9, true)
         GameTooltip:Show()
     end)
     analysisBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
 
     local atlasBtn = CreateFrame("Button", nil, statusBar)
-    atlasBtn:SetSize(112, 22)
+    atlasBtn:SetSize(122, 22)
     atlasBtn:SetPoint("RIGHT", analysisBtn, "LEFT", -6, 0)
     statusNote:SetPoint("RIGHT", atlasBtn, "LEFT", -8, 0)
     PS.StyleBtn(atlasBtn, "dark")
@@ -4344,6 +4487,7 @@ local function InitTalorianUI()
     atlTxt:SetPoint("CENTER", 0, 0)
     atlTxt:SetText("|cffffd200Атлас и Топ|r")
     atlasBtn.txt = atlTxt
+    PS.AttachBtnIcon(atlasBtn, "ii_attune", "Interface\\Icons\\INV_Enchant_EssenceCosmicGreater", 13)
     atlasBtn:SetScript("OnClick", function(_, mouseBtn)
         local ap = rawget(_G, "AttuneParser")
         if mouseBtn == "RightButton" then
@@ -4548,31 +4692,79 @@ local function CreateMinimapButton()
     local mmOn = (type(TalorianTP.IsBlockEnabled) ~= "function") or TalorianTP:IsBlockEnabled("minimapBtn")
     if minimapButton then
         UpdateMinimapPos(minimapButton)
+        if minimapButton.UpdateVisualState then minimapButton:UpdateVisualState() end
         if mmOn then minimapButton:Show() else minimapButton:Hide() end
         return minimapButton
     end
     local btn = CreateFrame("Button", "TalorianMinimapButton", Minimap)
-    btn:SetSize(32, 32)
+    btn:SetSize(34, 34)
     btn:SetFrameStrata("HIGH")
     btn:SetFrameLevel((Minimap:GetFrameLevel() or 1) + 8)
     btn:EnableMouse(true)
     btn:SetMovable(true)
     btn:SetClampedToScreen(true)
 
-    local icon = btn:CreateTexture(nil, "BACKGROUND")
-    icon:SetSize(20, 20)
+    local hasPrimeMM = PS.CheckPrimeTex("slot_back") and PS.CheckPrimeTex("slot_ring")
+    local iconPath = PS.PrimeTex("hi_qnav_s", "Interface\\Icons\\Spell_Arcane_TeleportMoonglade")
+
+    if hasPrimeMM then
+        local back = btn:CreateTexture(nil, "BACKGROUND")
+        back:SetTexture("Interface\\AddOns\\PrimeHub\\tex\\slot_back")
+        back:SetAllPoints(btn)
+        btn._primeBack = back
+    end
+
+    local icon = btn:CreateTexture(nil, "ARTWORK")
+    icon:SetTexture(iconPath)
+    if hasPrimeMM then
+        icon:SetSize(21, 21)
+    else
+        icon:SetSize(20, 20)
+    end
+    PS.ApplyCleanCrop(icon, iconPath)
     icon:SetPoint("CENTER", 0, 0)
-    icon:SetTexture("Interface\\Icons\\Spell_Arcane_TeleportMoonglade")
     btn.icon = icon
 
-    local border = btn:CreateTexture(nil, "OVERLAY")
-    border:SetSize(52, 52)
-    border:SetPoint("TOPLEFT", 0, 0)
-    border:SetTexture("Interface\\Minimap\\MiniMap-TrackingBorder")
-
-    if btn.SetHighlightTexture then
-        btn:SetHighlightTexture("Interface\\Minimap\\UI-Minimap-ZoomButton-Highlight")
+    if hasPrimeMM then
+        local ov = CreateFrame("Frame", nil, btn)
+        ov:SetAllPoints(btn)
+        local ring = ov:CreateTexture(nil, "OVERLAY")
+        ring:SetTexture("Interface\\AddOns\\PrimeHub\\tex\\slot_ring")
+        ring:SetAllPoints(ov)
+        btn._primeRing = ring
+        if PS.CheckPrimeTex("glow_round") then
+            local hl = btn:CreateTexture(nil, "HIGHLIGHT")
+            hl:SetTexture("Interface\\AddOns\\PrimeHub\\tex\\glow_round")
+            hl:SetBlendMode("ADD")
+            hl:SetSize(44, 44)
+            hl:SetPoint("CENTER", 0, 0)
+            hl:SetAlpha(0.70)
+            btn:SetHighlightTexture(hl)
+        end
+    else
+        local border = btn:CreateTexture(nil, "OVERLAY")
+        border:SetSize(52, 52)
+        border:SetPoint("TOPLEFT", -1, 1)
+        border:SetTexture("Interface\\Minimap\\MiniMap-TrackingBorder")
+        if btn.SetHighlightTexture then
+            btn:SetHighlightTexture("Interface\\Minimap\\UI-Minimap-ZoomButton-Highlight")
+        end
     end
+
+    function btn:UpdateVisualState()
+        local en = not TalorianTP_DB or TalorianTP_DB.enabled ~= false
+        if self.icon and self.icon.SetDesaturated then
+            self.icon:SetDesaturated(not en)
+        end
+        if self._primeRing and self._primeRing.SetVertexColor then
+            if en then
+                self._primeRing:SetVertexColor(1, 1, 1, 1)
+            else
+                self._primeRing:SetVertexColor(0.65, 0.55, 0.45, 0.75)
+            end
+        end
+    end
+    btn:UpdateVisualState()
 
     UpdateMinimapPos(btn)
 
@@ -4626,23 +4818,29 @@ local function CreateMinimapButton()
             EnsureSecureExecButton()
             if mainUI and mainUI.UpdateStatusButton then mainUI:UpdateStatusButton() end
             if mainUI and mainUI.UpdateStatusNote then mainUI:UpdateStatusNote() end
+            if btn.UpdateVisualState then btn:UpdateVisualState() end
             local st = TalorianTP_DB.enabled and "|cff00ff88включен|r" or "|cffff4444выключен|r"
             DEFAULT_CHAT_FRAME:AddMessage(ADDON_PREFIX .. "Аддон " .. st)
         end
     end)
 
     btn:SetScript("OnEnter", function(self)
+        local en = not TalorianTP_DB or TalorianTP_DB.enabled ~= false
+        local m = (TalorianTP_DB and TalorianTP_DB.mode) or "teleport"
+        local mNames = { teleport = "Телепорт", buffer = "Баффер", bank = "Банк", shop = "Магазин", auction = "Аукцион" }
+        local curTgt = (TalorianTP_DB and TalorianTP_DB.targetRaid) or "Цитадель Ледяной Короны"
+        local k = (TalorianTP_DB and TalorianTP_DB.interactKey) or "ъ"
         GameTooltip:SetOwner(self, "ANCHOR_LEFT")
         GameTooltip:ClearLines()
-        GameTooltip:AddLine("Talorian v" .. TALORIAN_VERSION, 0.2, 0.7, 1)
-        GameTooltip:AddLine("ЛКМ: открыть/закрыть окно аддона", 1, 1, 1)
-        GameTooltip:AddLine("ПКМ: быстрое включение/отключение", 0.8, 0.8, 0.8)
-        GameTooltip:AddLine("Перетаскивание: перемещение по миникарте", 0.6, 0.6, 0.6)
+        GameTooltip:AddLine("|cffffd200TalorianTP|r |cff94a3b8v" .. TALORIAN_VERSION .. "|r", 1, 1, 1)
+        GameTooltip:AddLine("Статус: " .. (en and "|cff40ff40Включен|r" or "|cffff6060Выключен|r") .. " | Бинд: [|cffffffff" .. k .. "|r]", 0.92, 0.94, 0.97)
+        if m == "teleport" then
+            GameTooltip:AddLine("Режим: |cff38bdf8Телепорт|r -> |cffffd200" .. curTgt .. "|r", 0.92, 0.94, 0.97)
+        else
+            GameTooltip:AddLine("Режим: |cff38bdf8" .. (mNames[m] or m) .. "|r", 0.92, 0.94, 0.97)
+        end
         GameTooltip:AddLine(" ")
-        GameTooltip:AddLine("По вопросам писать: Sodoesqai", 1, 0.82, 0)
-        GameTooltip:AddLine("Мотивация и подсказки: Motherofgod", 0.3, 1, 0.5)
-        GameTooltip:AddLine("Благодарность Дуре за вынос кнопки сброса кд", 0.4, 0.8, 1)
-        GameTooltip:AddLine("По багам - https://t.me/sodooqie", 0.6, 0.85, 1)
+        GameTooltip:AddLine("|cff94a3b8ЛКМ: открыть или закрыть окно\nПКМ: быстро включить/выключить\nЗажать ЛКМ: перенести кнопку по кругу|r", 1, 1, 1)
         GameTooltip:Show()
     end)
     btn:SetScript("OnLeave", function() GameTooltip:Hide() end)
@@ -4794,10 +4992,19 @@ local function RegisterTalorianPrimeHub(forceKeep)
         pcall(ph.Register, ph, {
             id = "talorian_tp",
             title = "Талориан ТП",
-            icon = "Interface\\Icons\\Spell_Arcane_TeleportMoonglade",
+            icon = PS.PrimeTex("hi_qnav", "Interface\\Icons\\Spell_Arcane_TeleportMoonglade"),
+            iconSmall = PS.PrimeTex("hi_qnav_s", "Interface\\Icons\\Spell_Arcane_TeleportMoonglade"),
             order = 37,
             status = function()
-                return (TalorianTP_DB and TalorianTP_DB.enabled) and "Активен" or "Выключен"
+                if not (TalorianTP_DB and TalorianTP_DB.enabled) then return "Выключен" end
+                local m = TalorianTP_DB.mode or "teleport"
+                if m == "teleport" then
+                    local dest = FindDestByName(TalorianTP_DB.targetRaid)
+                    local lbl = (dest and (dest.short or dest.name)) or TalorianTP_DB.targetRaid or "ЦЛК"
+                    return "ТП: " .. Utf8CropChars(lbl, 14)
+                end
+                local mMap = { buffer = "Баффер", bank = "Банк", shop = "Магазин", auction = "Аукцион" }
+                return mMap[m] or "Активен"
             end,
             open = function()
                 if mainUI and mainUI:IsVisible() then mainUI:Hide() else TalorianTP:OpenUI() end
@@ -6705,8 +6912,12 @@ do
             RaiseFrameFront(self)
         end)
 
+        local anEmb = PS.MakeMedallion(f, 22, "ii_world", "Interface\\Icons\\INV_Misc_Map_01", false)
+        anEmb:SetPoint("TOPLEFT", 14, -10)
+        f._emblem = anEmb
+
         local title = f:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
-        title:SetPoint("TOPLEFT", 16, -12)
+        title:SetPoint("TOPLEFT", 42, -12)
         title:SetText("|cfffce08cВещи по рейдам и подземельям|r")
 
         local closeBtn = CreateFrame("Button", nil, f)
@@ -7368,8 +7579,12 @@ do
         PS.ApplyWindow(f)
         RegisterSpecialFrame("TalorianTopFrame")
 
+        local topEmb = PS.MakeMedallion(f, 22, "hi_attune_s", "Interface\\Icons\\INV_Enchant_EssenceCosmicGreater", false)
+        topEmb:SetPoint("TOPLEFT", 14, -10)
+        f._emblem = topEmb
+
         local title = f:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
-        title:SetPoint("TOPLEFT", 16, -14)
+        title:SetPoint("TOPLEFT", 42, -13)
         title:SetText("|cfffce08cТоп рекомендаций по поглощению (AttuneParser)|r")
 
         local closeBtn = CreateFrame("Button", nil, f)
@@ -7954,8 +8169,12 @@ do
         PS.ApplyWindow(f)
         RegisterSpecialFrame("TalorianAuctionFrame")
 
+        local aucEmb = PS.MakeMedallion(f, 20, "hi_attune_s", "Interface\\Icons\\INV_Enchant_EssenceCosmicGreater", false)
+        aucEmb:SetPoint("TOPLEFT", 10, -8)
+        f._emblem = aucEmb
+
         local title = f:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-        title:SetPoint("TOPLEFT", 12, -10)
+        title:SetPoint("TOPLEFT", 34, -10)
         title:SetText("|cfffce08cАукцион: поглощение|r")
 
         local closeBtn = CreateFrame("Button", nil, f)
@@ -9814,10 +10033,10 @@ function TTP.BuildServerCtrlPanel(parent, mainF)
 
     local talAutoBtn = MakeBtn(c1, 8, -162, 131, 20, "Автобафф: ?", "dark", function()
         SC:SetTalAuto(not SC.tal.auto)
-    end)
+    end, "Автоматический бафф", "Талориан сам накладывает отмеченные выше баффы после телепорта или призыва.")
     MakeBtn(c1, 143, -162, 131, 20, "Баффнуть сейчас", "green", function()
         SC:CastTalBuffNow()
-    end)
+    end, "Баффнуть немедленно", "Сразу применяет выбранные баффы помощника к вашему персонажу.")
 
     local favBtn = MakeBtn(c1, 8, -185, 266, 20, "В избр.: ?", "dark", function()
         local cur = TalorianTP_DB and TalorianTP_DB.targetRaid
@@ -9834,13 +10053,14 @@ function TTP.BuildServerCtrlPanel(parent, mainF)
         local row = math_floor((i - 1) / 2)
         local b = MakeBtn(c1, 8 + col * 135, -232 - row * 22, 131, 20, rk.label .. ": ?", "dark", function()
             SC:CycleRetinueSlot(rk.kind)
-        end)
+        end, "Позиция спутника: " .. rk.label, "ЛКМ: выбрать сторону, с которой следует спутник (или отключить его призыв).")
         retBtns[rk.kind] = { btn = b, label = rk.label }
     end
     local retAutoBtn = MakeBtn(c1, 8, -276, 184, 20, "Автопризыв: ?", "dark", function()
         SC:ToggleRetResummon()
-    end)
-    MakeBtn(c1, 196, -276, 78, 20, "Сброс", "dark", function() SC:ResetRetinue() end)
+    end, "Автоматический призыв", "Повторно призывает выбранных спутников после входа в мир или смены зоны.")
+    MakeBtn(c1, 196, -276, 78, 20, "Сброс", "dark", function() SC:ResetRetinue() end,
+        "Сбросить свиту", "Убирает всех дополнительных спутников в стандартное состояние.")
 
     local gvHdr = c1:CreateFontString(nil, "OVERLAY", "GameFontNormal")
     gvHdr:SetPoint("TOPLEFT", 10, -304)
@@ -9950,8 +10170,10 @@ function TTP.BuildServerCtrlPanel(parent, mainF)
         lbl:SetJustifyH("LEFT")
         lbl:SetJustifyV("TOP")
 
-        local appBtn = MakeBtn(c3, 8, yBase - 28, 131, 22, "Применить #" .. idx, "green", function() SC:ApplyBuildPreset(idx) end)
-        local savBtn = MakeBtn(c3, 143, yBase - 28, 131, 22, "Сохранить #" .. idx, "dark", function() SC:CaptureBuildPreset(idx) end)
+        local appBtn = MakeBtn(c3, 8, yBase - 28, 131, 22, "Применить #" .. idx, "green", function() SC:ApplyBuildPreset(idx) end,
+            "Применить набор #" .. idx, "Переключает сохраненную ветку талантов, активирует соответствующие таланты и распределяет очки ковки.")
+        local savBtn = MakeBtn(c3, 143, yBase - 28, 131, 22, "Сохранить #" .. idx, "dark", function() SC:CaptureBuildPreset(idx) end,
+            "Сохранить в слот #" .. idx, "Запоминает вашу текущую специализацию, выбранные таланты и распределение ковки.")
         buildRows[idx] = { lbl = lbl, app = appBtn, sav = savBtn }
     end
 
@@ -9964,15 +10186,17 @@ function TTP.BuildServerCtrlPanel(parent, mainF)
         db.hudEnabled = not db.hudEnabled
         SC:UpdateHUDVisibility()
         NotifyUI()
-    end)
+    end, "3D-стрелка к цели", "Показывает на экране стрелку в сторону вашей текущей цели, фокуса или поставленной метки.")
     local qncToggleBtn = MakeBtn(c3, 8, -260, 266, 22, "Подсветка цели и фокуса: ?", "dark", function()
         local db = EnsureSCDB()
         db.qncEnabled = not db.qncEnabled
         SC:RefreshQNCHighlight()
         NotifyUI()
-    end)
-    MakeBtn(c3, 8, -286, 131, 20, "Поставить метку", "dark", function() SC:SetCustomPinHere() end)
-    MakeBtn(c3, 143, -286, 131, 20, "Снять метку", "dark", function() SC:ClearCustomPin() end)
+    end, "Подсветка цели и фокуса", "Выделяет выбранную цель и фокус на земле и мини-радаре, чтобы не терять их в бою и в инстах.")
+    MakeBtn(c3, 8, -286, 131, 20, "Поставить метку", "dark", function() SC:SetCustomPinHere() end,
+        "Метка на текущей точке", "Запоминает ваши текущие координаты и направляет к ним 3D-стрелку.")
+    MakeBtn(c3, 143, -286, 131, 20, "Снять метку", "dark", function() SC:ClearCustomPin() end,
+        "Убрать метку", "Очищает установленную метку на карте.")
 
     local scStatusTxt = c3:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     scStatusTxt:SetPoint("TOPLEFT", 10, -314)
@@ -10046,8 +10270,8 @@ function TTP.BuildServerCtrlPanel(parent, mainF)
             end
         end
         mtrTxt:SetText(string.format(
-            "Общий урон: |cffffffff%s|r\nDPS: |cff40ff40%s/с|r | Пик: |cffff8040%s|r\nДоп. уровень: |cffffd200%d|r (%s / %s)\nТемп XP/ч: |cff38bdf8%s|r%s",
-            FormatShortNum(mtr.totalDmg), FormatShortNum(mtr.dps), FormatShortNum(mtr.peakHit),
+            "Общий урон: |cffffffff%s|r | Пик: |cffff8040%s|r\nУрон в сек (DPS): |cff40ff40%s/с|r\nДоп. уровень: |cffffd200%d|r (%s / %s)\nСкорость прокачки: |cff38bdf8%s XP/ч|r%s",
+            FormatShortNum(mtr.totalDmg), FormatShortNum(mtr.peakHit), FormatShortNum(mtr.dps),
             nk.level, FormatShortNum(nk.xp), FormatShortNum(nk.nextXP),
             FormatShortNum(nk.ratePerHr), (nk.bonusPct > 0) and (" (+" .. nk.bonusPct .. "%)") or ""
         ))
@@ -10056,11 +10280,11 @@ function TTP.BuildServerCtrlPanel(parent, mainF)
             local p = db.buildPresets[idx]
             local row = buildRows[idx]
             if p then
-                row.lbl:SetText(string.format("|cff40ff40%s|r\nСпек #%d | Таланты: %d шт | Ковка: %d+%d",
+                row.lbl:SetText(string.format("|cff40ff40%s|r\nСпек #%d | Таланты: %d шт. | Ковка: %d + %d",
                     tostring(p.name or ("Набор #" .. idx)), p.specGroup or 1, #(p.pearkSetIds or {}), p.sfV2 or 0, p.sfV4 or 0))
                 PS.PaintBtn(row.app, "green")
             else
-                row.lbl:SetText("|cff94a3b8Слот #" .. idx .. " пуст (сохраните активный спек)|r")
+                row.lbl:SetText("|cff94a3b8Слот #" .. idx .. " пуст (нажмите «Сохранить #" .. idx .. "»)|r")
                 PS.PaintBtn(row.app, "gray")
             end
         end
