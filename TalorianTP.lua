@@ -1,5 +1,5 @@
 --[[
-    TalorianTP v4.3.9 (WoW Prime)
+    TalorianTP v4.3.10 (WoW Prime)
     Автоматический телепорт и помощник спутника Талориана.
     Полная поддержка кириллицы UTF-8, навигации по госсип-меню WoW Prime,
     модульной настройки блоков UI, базы предметов TalorianLootDB и интеграции с AttuneParser.
@@ -8,7 +8,7 @@
 TalorianTP = {}
 TalorianTP_DB = TalorianTP_DB or {}
 
-local TALORIAN_VERSION = "4.3.9"
+local TALORIAN_VERSION = "4.3.10"
 TalorianTP.VERSION = TALORIAN_VERSION
 local MAIN_W = 896
 local ADDON_PREFIX = "|cff38bdf8[Talorian]|r "
@@ -277,14 +277,27 @@ local function GetCurrentCapitalList()
     return list
 end
 
+function TalorianTP._IsDestNeeded(dest)
+    if not dest or not dest.attune then return true end
+    local ap = rawget(_G, "AttuneParser")
+    if not ap or not ap.GetZoneAnalysis then return true end
+    local curD = dest.isRaid and (TalorianTP_DB and TalorianTP_DB.raidDiff or 1) or (TalorianTP_DB and TalorianTP_DB.dungeonDiff or 1)
+    local za = ap:GetZoneAnalysis(dest.attune, { diffId = curD, isRaid = dest.isRaid, exp = dest.exp, scope = "hero" })
+    if not za then return true end
+    if za.modeAvailable == false then return false end
+    if not za.totalPool or za.totalPool == 0 then return true end
+    return ((za.newCount or 0) + (za.forgeCount or 0) + (za.randomSuffixNew or 0) + (za.randomSuffixForge or 0)) > 0
+end
+
 local function GetCurrentRaidList()
     local era = TalorianTP_DB and TalorianTP_DB.raidEra or "All"
-    if era == "All" then
+    local onlyNeed = TalorianTP_DB and TalorianTP_DB.onlyNeeded == true
+    if era == "All" and not onlyNeed then
         return RAID_DESTS
     end
     local filtered = {}
     for _, r in ipairs(RAID_DESTS) do
-        if r.exp == era then
+        if (era == "All" or r.exp == era) and (not onlyNeed or TalorianTP._IsDestNeeded(r)) then
             table.insert(filtered, r)
         end
     end
@@ -303,13 +316,17 @@ end
 
 local function GetCurrentDungeonList()
     local era = TalorianTP_DB and TalorianTP_DB.dungeonEra or "WotLK"
-    if era == "TBC" then
-        return DUNGEONS_TBC
-    elseif era == "Classic" then
-        return DUNGEONS_VANILLA
-    else
-        return DUNGEONS_WOTLK
+    local base = (era == "TBC" and DUNGEONS_TBC) or (era == "Classic" and DUNGEONS_VANILLA) or DUNGEONS_WOTLK
+    if not (TalorianTP_DB and TalorianTP_DB.onlyNeeded == true) then
+        return base
     end
+    local filtered = {}
+    for _, d in ipairs(base) do
+        if TalorianTP._IsDestNeeded(d) then
+            table.insert(filtered, d)
+        end
+    end
+    return filtered
 end
 
 
@@ -1559,37 +1576,36 @@ local function ShowDestTooltip(btn)
 
         if not za.isSingleDiff and (za.maxDiffs or 1) > 1 then
             GameTooltip:AddLine(" ")
-            GameTooltip:AddLine("Сложности и добыча:", 1, 0.82, 0)
+            GameTooltip:AddLine("|cff94a3b8Сложности и добыча (|cff7dd3fcоб|r |cff94a3b8/|r |cfffbbf24гер|r|cff94a3b8):|r", 1, 1, 1)
             for dId = 1, za.maxDiffs do
                 local bd = za.byDiff and za.byDiff[dId]
                 local isCur = (dId == curDiff)
-                local prefix = isCur and "> " or "  "
-                local suffix = isCur and " (выбрана)" or ""
-                local clr = isCur and "|cffffd200" or "|cffcccccc"
+                local prefix = isCur and "|cfffbbf24*|r " or "  "
+                local suffix = isCur and " |cff94a3b8[выбр.]|r" or ""
                 if bd and bd.total > 0 then
                     if (bd.newCount or 0) == 0 and (bd.forgeCount or 0) == 0 then
                         GameTooltip:AddDoubleLine(
-                            clr .. prefix .. diffLabels[dId] .. suffix .. "|r",
-                            string.format("|cff40ff40Все собрано (%d из %d)|r", bd.completed or 0, bd.total)
+                            prefix .. diffLabels[dId] .. suffix,
+                            string.format("|cff4ade80Все собрано (%d/%d)|r", bd.completed or 0, bd.total)
                         )
                     else
                         GameTooltip:AddDoubleLine(
-                            clr .. prefix .. diffLabels[dId] .. suffix .. "|r",
-                            string.format("|cff40ff40Новых: %d|r  |cffffd200Ковка: %d|r  |cff38bdf8(+%s статов)|r",
+                            prefix .. diffLabels[dId] .. suffix,
+                            string.format("|cff4ade80%d нов.|r  |cfffbbf24%d ков.|r  |cff38bdf8+%s стат.|r",
                                 bd.newCount or 0, bd.forgeCount or 0, FormatStatValue(bd.remainStats or 0))
                         )
                     end
                 else
-                    GameTooltip:AddDoubleLine("|cff666666" .. prefix .. diffLabels[dId] .. suffix .. "|r", "|cff666666Нет предметов|r")
+                    GameTooltip:AddDoubleLine("|cff64748b" .. prefix .. diffLabels[dId] .. suffix .. "|r", "|cff64748bНет предметов|r")
                 end
             end
         elseif za.totalPool and za.totalPool > 0 then
             GameTooltip:AddLine(" ")
             local donePct = math.floor(((za.completedCount or 0) / za.totalPool) * 100 + 0.5)
             GameTooltip:AddDoubleLine(
-                "Прогресс по зоне:",
-                string.format("%d из %d завершено до 90%% (%d%%)", za.completedCount or 0, za.totalPool, donePct),
-                1, 0.82, 0, 0.25, 1, 0.45
+                "Прогресс по зоне",
+                string.format("|cff4ade80%d из %d до 90%% (%d%%)|r", za.completedCount or 0, za.totalPool, donePct),
+                0.82, 0.86, 0.92, 1, 1, 1
             )
         end
 
@@ -1598,55 +1614,55 @@ local function ShowDestTooltip(btn)
             GameTooltip:AddLine("В этом рейде нет выбранной сложности (" .. (diffLabels[curDiff] or "") .. ").", 0.75, 0.45, 0.45)
         elseif (za.totalPool or 0) > 0 then
             local secTitle = (not za.isSingleDiff and diffLabels[curDiff])
-                and ("Что осталось добыть (" .. diffLabels[curDiff] .. "):")
-                or  "Что осталось добыть (единая сложность):"
-            GameTooltip:AddLine(secTitle, 0.22, 0.74, 0.97)
+                and ("Добыча · " .. diffLabels[curDiff])
+                or  "Добыча · единый режим"
+            GameTooltip:AddLine(secTitle, 0.78, 0.85, 0.94)
 
             if (za.newCount or 0) > 0 then
                 GameTooltip:AddDoubleLine(
-                    "  Новые предметы:",
-                    string.format("|cff40ff40%d шт.|r  (+%s сразу, до +%s статов)",
+                    "  Новых вещей",
+                    string.format("|cff4ade80%d|r  |cff94a3b8(+%s сразу, макс +%s стат)|r",
                         za.newCount, FormatStatValue(za.newImmediateStats or 0), FormatStatValue(za.newMaxStats or 0)),
-                    0.92, 0.92, 0.92, 1, 1, 1
+                    0.82, 0.86, 0.92, 1, 1, 1
                 )
             else
-                GameTooltip:AddDoubleLine("  Новые предметы:", "|cff40ff40Все получены|r", 0.92, 0.92, 0.92, 0.25, 1, 0.45)
+                GameTooltip:AddDoubleLine("  Новых вещей", "|cff4ade80Все получены|r", 0.82, 0.86, 0.92, 1, 1, 1)
             end
 
             if (za.forgeCount or 0) > 0 then
                 GameTooltip:AddDoubleLine(
-                    "  Доковать до Титанического (90%):",
-                    string.format("|cffffd200%d шт.|r  (+%s статов осталось)",
+                    "  До Титана 90%",
+                    string.format("|cfffbbf24%d ковка|r  |cff94a3b8(+%s стат)|r",
                         za.forgeCount, FormatStatValue(za.forgeRemainStats or 0)),
-                    0.92, 0.92, 0.92, 1, 1, 1
+                    0.82, 0.86, 0.92, 1, 1, 1
                 )
                 local fb = za.forgeByTier or {}
                 local tParts = {}
-                if (fb[0] or 0) > 0 then table.insert(tParts, "Без ковки (20%): " .. fb[0]) end
-                if (fb[1] or 0) > 0 then table.insert(tParts, "Эпических (30%): " .. fb[1]) end
-                if (fb[2] or 0) > 0 then table.insert(tParts, "Легендарных (50%): " .. fb[2]) end
+                if (fb[0] or 0) > 0 then table.insert(tParts, "|cffffffffОбыч. " .. fb[0] .. "|r") end
+                if (fb[1] or 0) > 0 then table.insert(tParts, "|cffc084fcЭпик " .. fb[1] .. "|r") end
+                if (fb[2] or 0) > 0 then table.insert(tParts, "|cfffbbf24Лег. " .. fb[2] .. "|r") end
                 if #tParts > 0 then
-                    GameTooltip:AddLine("    " .. table.concat(tParts, "  |  "), 0.75, 0.78, 0.85)
+                    GameTooltip:AddDoubleLine("  Тиры ковки", table.concat(tParts, "  |cff475569·|r  "), 0.65, 0.70, 0.78, 1, 1, 1)
                 end
             else
-                GameTooltip:AddDoubleLine("  Доковать до Титанического (90%):", "|cff40ff40Все докачано|r", 0.92, 0.92, 0.92, 0.25, 1, 0.45)
+                GameTooltip:AddDoubleLine("  До Титана 90%", "|cff4ade80Все докачано|r", 0.82, 0.86, 0.92, 1, 1, 1)
             end
 
             if (za.randomSuffixNew or 0) + (za.randomSuffixForge or 0) > 0 then
                 GameTooltip:AddDoubleLine(
-                    "  Со случайным суффиксом:",
-                    string.format("|cffccccccновых: %d, ковка: %d|r", za.randomSuffixNew or 0, za.randomSuffixForge or 0),
-                    0.8, 0.8, 0.8, 1, 1, 1
+                    "  С суффиксом",
+                    string.format("|cffcbd5e1новых %d · ковка %d|r", za.randomSuffixNew or 0, za.randomSuffixForge or 0),
+                    0.72, 0.76, 0.82, 1, 1, 1
                 )
             end
             if (za.noReqCount or 0) > 0 then
-                GameTooltip:AddDoubleLine("  Без требуемого уровня (1 ур.):", string.format("|cff66ffcc%d шт.|r", za.noReqCount), 0.8, 0.8, 0.8, 1, 1, 1)
+                GameTooltip:AddDoubleLine("  С 1-го уровня", string.format("|cff66ffcc%d шт.|r", za.noReqCount), 0.72, 0.76, 0.82, 1, 1, 1)
             end
             if za.bestProgressItem then
                 GameTooltip:AddDoubleLine(
-                    string.format("  Почти готово (%d в работе):", za.inProgressCount or 1),
-                    string.format("|cffffd200%s (%d%%)|r", za.bestProgressItem.name or "", za.bestProgressItem.pct or 0),
-                    0.85, 0.85, 0.85, 1, 1, 1
+                    string.format("  Почти готово (%d)", za.inProgressCount or 1),
+                    string.format("|cfffbbf24%s (%d%%)|r", za.bestProgressItem.name or "", za.bestProgressItem.pct or 0),
+                    0.78, 0.82, 0.88, 1, 1, 1
                 )
             end
             local readyList = GetZoneOwnedReadyItems(data.attune)
@@ -1657,20 +1673,20 @@ local function ShowDestTooltip(btn)
                     if it.where == "petloot" then plCnt = plCnt + 1 end
                     if it.isBlacklisted then blCnt = blCnt + 1 end
                 end
-                local whereLbl = (plCnt > 0) and "  В наличии (включая Сборщик):" or "  В наличии (сумки/экип./банк):"
-                local blSuffix = (blCnt > 0) and (" |cffff6060(ЧС: " .. blCnt .. ")|r") or ""
+                local whereLbl = (plCnt > 0) and "  В наличии (Сборщик)" or "  В наличии"
+                local blSuffix = (blCnt > 0) and (" |cfff87171(ЧС " .. blCnt .. ")|r") or ""
                 GameTooltip:AddDoubleLine(
                     whereLbl,
-                    string.format("|cff40ff40%d шт.|r (+%s статов сейчас)%s", #readyList, FormatStatValue(rStats), blSuffix),
-                    0.85, 0.95, 0.85, 1, 1, 1
+                    string.format("|cff4ade80%d шт.|r |cff94a3b8(+%s стат)|r%s", #readyList, FormatStatValue(rStats), blSuffix),
+                    0.78, 0.88, 0.80, 1, 1, 1
                 )
             end
             local gift = ap.GetActiveDailyGift and ap:GetActiveDailyGift() or nil
             if gift and gift.isWednesday and ((za.newCount or 0) + (za.forgeCount or 0)) > 0 then
                 GameTooltip:AddDoubleLine(
-                    "  Дар Среды (ковка с дропа):",
-                    string.format("|cffbb79e8%d предм. не на Титанике|r", (za.newCount or 0) + (za.forgeCount or 0)),
-                    0.88, 0.78, 0.98, 1, 1, 1
+                    "  Дар Среды",
+                    string.format("|cffc084fc%d предм. до Титана|r", (za.newCount or 0) + (za.forgeCount or 0)),
+                    0.84, 0.76, 0.94, 1, 1, 1
                 )
             end
 
@@ -1682,16 +1698,16 @@ local function ShowDestTooltip(btn)
                 table.sort(stPairs, function(a, b) return a.val > b.val end)
                 if #stPairs > 0 then
                     local parts = {}
-                    for idx = 1, math.min(4, #stPairs) do
+                    for idx = 1, math.min(3, #stPairs) do
                         local nm = (ap.STAT_NAMES and ap.STAT_NAMES[stPairs[idx].id]) or ("Стат " .. stPairs[idx].id)
                         table.insert(parts, nm .. " +" .. FormatStatValue(stPairs[idx].val))
                     end
-                    GameTooltip:AddLine("  Главные статы: |cff33ff99" .. table.concat(parts, ", ") .. "|r", 0.9, 0.9, 0.9, true)
+                    GameTooltip:AddDoubleLine("  Главные статы", "|cff34d399" .. table.concat(parts, ", ") .. "|r", 0.72, 0.78, 0.84, 1, 1, 1)
                 end
             end
 
             if (za.unknownStatsCount or 0) > 0 then
-                GameTooltip:AddLine("  Дозагрузка характеристик в кэш: " .. za.unknownStatsCount .. " предм.", 0.6, 0.65, 0.72)
+                GameTooltip:AddLine("  Дозагрузка кэша статов: " .. za.unknownStatsCount .. " предм.", 0.55, 0.60, 0.68)
             end
         end
     elseif data.attune then
@@ -1701,13 +1717,12 @@ local function ShowDestTooltip(btn)
 
     if IsInstanceLocked(data.name) then
         GameTooltip:AddLine(" ")
-        GameTooltip:AddLine("КД сохранено (подложка подсвечена зеленым)", 0.2, 1, 0.3)
+        GameTooltip:AddLine("|cff4ade80КД сохранено (зелёная карточка)|r", 1, 1, 1)
     end
 
     GameTooltip:AddLine(" ")
     local k = TalorianTP_DB and TalorianTP_DB.interactKey or "ъ"
-    GameTooltip:AddLine("ЛКМ: выбрать цель, призвать и пометить Талориана " .. ICON_DIAMOND .. " (Бинд: [" .. k .. "])", 0.2, 1, 0.4)
-    GameTooltip:AddLine("Shift+ЛКМ: открыть Атлас Поглощения", 0.65, 0.7, 0.78)
+    GameTooltip:AddLine("|cff64748bЛКМ: выбрать / ТП  ·  Бинд [" .. k .. "]  " .. ICON_DIAMOND .. "  ·  Shift+ЛКМ: Атлас|r", 1, 1, 1)
     GameTooltip:Show()
 end
 
@@ -1994,6 +2009,28 @@ do
             end
             if tint then
                 b._psP3:SetVertexColor(tint[1], tint[2], tint[3])
+            elseif b._psIsTab then
+                if kind == "gold" then
+                    b._psP3:SetVertexColor(0.86, 0.74, 0.48)
+                elseif kind == "green" then
+                    b._psP3:SetVertexColor(0.42, 0.88, 0.52)
+                else
+                    b._psP3:SetVertexColor(0.56, 0.58, 0.65)
+                end
+            elseif b._psIsPill then
+                if kind == "gold" then
+                    b._psP3:SetVertexColor(0.90, 0.78, 0.48)
+                    b._psP3:SetAlpha(0.86)
+                elseif kind == "green" then
+                    b._psP3:SetVertexColor(0.42, 0.88, 0.52)
+                    b._psP3:SetAlpha(0.86)
+                elseif kind == "gray" then
+                    b._psP3:SetVertexColor(0.48, 0.50, 0.56)
+                    b._psP3:SetAlpha(0.62)
+                else
+                    b._psP3:SetVertexColor(0.60, 0.64, 0.72)
+                    b._psP3:SetAlpha(0.68)
+                end
             elseif kind == "green" then
                 b._psP3:SetVertexColor(0.46, 0.98, 0.56)
             elseif kind == "gray" then
@@ -2003,6 +2040,7 @@ do
             else
                 b._psP3:SetVertexColor(0.96, 0.96, 0.98)
             end
+            if not b._psIsPill then b._psP3:SetAlpha(1.0) end
         elseif b._psSlices then
             local r = ATLAS[KIND_KEY[kind] or "BTN_DARK"]
             local u = CAP / (r[3] - r[1])
@@ -2115,6 +2153,11 @@ do
     function PS.StyleTab(b, kind)
         if not b then return end
         b._psIsTab = true
+        PS.StyleBtn(b, kind or "dark")
+    end
+    function PS.StylePill(b, kind)
+        if not b then return end
+        b._psIsPill = true
         PS.StyleBtn(b, kind or "dark")
     end
     function PS.StyleCardRow(r)
@@ -2699,15 +2742,19 @@ do
             chk._primeChkTex = ct
         end
         if on then
-            PS.StyleBox(chk, 0.80, true)
+            chk:SetBackdrop({ bgFile = WHITE, edgeFile = WHITE, edgeSize = 1 })
+            chk:SetBackdropColor(0.06, 0.20, 0.11, 0.85)
+            chk:SetBackdropBorderColor(0.28, 0.80, 0.44, 0.60)
             if chk._primeChkTex then
                 chk._primeChkTex:Show()
                 if mark then mark:SetText("") end
             elseif mark then
-                mark:SetText("|cff40ff40V|r")
+                mark:SetText("|cff4ade80V|r")
             end
         else
-            PS.StyleBox(chk, 0.55, false)
+            chk:SetBackdrop({ bgFile = WHITE, edgeFile = WHITE, edgeSize = 1 })
+            chk:SetBackdropColor(0.03, 0.035, 0.048, 0.72)
+            chk:SetBackdropBorderColor(0.45, 0.48, 0.58, 0.20)
             if chk._primeChkTex then chk._primeChkTex:Hide() end
             if mark then mark:SetText("") end
         end
@@ -2972,9 +3019,14 @@ do
         local row = CreateFrame("Button", nil, parent)
         row:SetPoint("TOPLEFT", parent, "TOPLEFT", x, y)
         row:SetSize(w, h or 20)
+        local hl = row:CreateTexture(nil, "HIGHLIGHT")
+        hl:SetAllPoints(row)
+        hl:SetTexture(WHITE)
+        hl:SetVertexColor(0.95, 0.78, 0.36, 0.08)
+        row:SetHighlightTexture(hl)
         local chk = CreateFrame("Frame", nil, row)
         chk:SetSize(16, 16)
-        chk:SetPoint("LEFT", row, "LEFT", 0, 0)
+        chk:SetPoint("LEFT", row, "LEFT", 2, 0)
         PS.StyleBox(chk, 0.72, false)
         local mk = chk:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
         mk:SetPoint("CENTER", 0, 0)
@@ -3601,14 +3653,14 @@ local function InitTalorianUI()
 
     -- Панель режимов (Телепорт, Баффер, Банк, Магазин, Аукцион)
     local modeBar = CreateFrame("Frame", nil, f)
-    modeBar:SetPoint("TOPLEFT", 16, -50)
-    modeBar:SetPoint("TOPRIGHT", -16, -50)
-    modeBar:SetHeight(26)
+    modeBar:SetPoint("TOPLEFT", 16, -48)
+    modeBar:SetPoint("TOPRIGHT", -16, -48)
+    modeBar:SetHeight(23)
     f.modeBar = modeBar
 
     local modeLabel = modeBar:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     modeLabel:SetPoint("LEFT", 0, 0)
-    modeLabel:SetText("|cffc8bea8Режим:|r")
+    modeLabel:SetText("|cff94a3b8Режим:|r")
 
     local modes = {
         { id = "teleport", label = "Телепорт", prime = "hi_qnav_s",   icon = "Interface\\Icons\\Spell_Arcane_TeleportMoonglade", tip = "При открытии диалога Талориана сразу выбирает выбранный рейд, подземелье или столицу." },
@@ -3618,10 +3670,10 @@ local function InitTalorianUI()
         { id = "auction",  label = "Аукцион",  prime = "ii_vip",      icon = "Interface\\Icons\\INV_Misc_Coin_02", tip = "Открывает окно аукциона через спутника в любом месте." },
     }
     f.modeBtns = {}
-    local modeX = 64
+    local modeX = 56
     for _, m in ipairs(modes) do
         local mb = CreateFrame("Button", nil, modeBar, "SecureActionButtonTemplate")
-        mb:SetSize(116, 24)
+        mb:SetSize(108, 22)
         mb:SetPoint("LEFT", modeX, 0)
         PS.StyleTab(mb, "dark")
         mb.id = m.id
@@ -3632,16 +3684,16 @@ local function InitTalorianUI()
 
         local modeTex = PS.PrimeTex(m.prime, m.icon)
         local ic = mb:CreateTexture(nil, "ARTWORK")
-        ic:SetSize(16, 16)
+        ic:SetSize(15, 15)
         ic:SetPoint("LEFT", 6, 0)
         ic:SetTexture(modeTex)
         PS.ApplyCleanCrop(ic, modeTex)
         mb.icon = ic
 
         local txt = mb:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-        txt:SetPoint("LEFT", ic, "RIGHT", 6, 0)
+        txt:SetPoint("LEFT", ic, "RIGHT", 5, 0)
         txt:SetText(m.label)
-        PS.ApplyFont(txt, "B", 12)
+        PS.ApplyFont(txt, "B", 11.5)
         mb.txt = txt
 
         mb:SetScript("PreClick", function(self)
@@ -3665,7 +3717,7 @@ local function InitTalorianUI()
         end)
         mb:SetScript("OnLeave", function() GameTooltip:Hide() end)
         table.insert(f.modeBtns, mb)
-        modeX = modeX + 122
+        modeX = modeX + 113
     end
 
     function f:UpdateModeHighlight()
@@ -3739,7 +3791,7 @@ local function InitTalorianUI()
         local btn = CreateFrame("Button", nil, diffBar)
         btn:SetSize(92, 22)
         btn:SetPoint("LEFT", rDiffX, 0)
-        PS.StyleBtn(btn, "dark")
+        PS.StylePill(btn, "dark")
         btn.id = d.id
         btn.baseLabel = d.label
         btn.fullLabel = d.full
@@ -3780,7 +3832,7 @@ local function InitTalorianUI()
         local btn = CreateFrame("Button", nil, diffBar)
         btn:SetSize(184, 22)
         btn:SetPoint("LEFT", dDiffX, 0)
-        PS.StyleBtn(btn, "dark")
+        PS.StylePill(btn, "dark")
         btn.id = d.id
         btn.baseLabel = d.label
         btn.fullLabel = d.full
@@ -4221,11 +4273,11 @@ local function InitTalorianUI()
         { id = "Classic", label = "Классика (" .. cntC .. ")" },
     }
     f.raidEraBtns = {}
-    local rEraW = (MAIN_W - 32 - 12) / 4
+    local rEraW = 148
     for i, ed in ipairs(raidEraDefs) do
         local eBtn = CreateFrame("Button", nil, raidEraBar)
-        eBtn:SetSize(rEraW, 22)
-        eBtn:SetPoint("LEFT", (i - 1) * (rEraW + 4), 0)
+        eBtn:SetSize(rEraW, 21)
+        eBtn:SetPoint("LEFT", (i - 1) * (rEraW + 5), 0)
         PS.StyleTab(eBtn, "dark")
         eBtn.id = ed.id
 
@@ -4242,6 +4294,30 @@ local function InitTalorianUI()
             if f.RefreshButtons then f:RefreshButtons() end
         end)
         table.insert(f.raidEraBtns, eBtn)
+    end
+
+    do
+        local nb = CreateFrame("Button", nil, raidEraBar)
+        nb:SetSize(166, 21)
+        nb:SetPoint("RIGHT", raidEraBar, "RIGHT", 0, 0)
+        PS.StylePill(nb, "dark")
+        local nbt = nb:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        nbt:SetPoint("CENTER", 0, 0)
+        nbt:SetText("Только нужные")
+        PS.ApplyFont(nbt, "B", 11)
+        nb.txt = nbt
+        nb:SetScript("OnClick", function()
+            TalorianTP_DB.onlyNeeded = not (TalorianTP_DB.onlyNeeded == true)
+            if f.RefreshButtons then f:RefreshButtons() end
+        end)
+        nb:SetScript("OnEnter", function(self)
+            GameTooltip:SetOwner(self, "ANCHOR_TOP")
+            GameTooltip:SetText("|cfffbbf24Фильтр «Только нужные»|r")
+            GameTooltip:AddLine("Скрывает рейды и подземелья, где все вещи уже освоены на 90% или нет выбранной сложности.", 0.9, 0.9, 0.9, true)
+            GameTooltip:Show()
+        end)
+        nb:SetScript("OnLeave", function() GameTooltip:Hide() end)
+        f.needRaidBtn = nb
     end
 
     function f:UpdateRaidEraHighlight()
@@ -4270,11 +4346,11 @@ local function InitTalorianUI()
         { id = "Classic", label = "Классика (" .. #DUNGEONS_VANILLA .. ")" },
     }
     f.eraBtns = {}
-    local eraW = (MAIN_W - 32 - 8) / 3
+    local eraW = 192
     for i, ed in ipairs(eraDefs) do
         local eBtn = CreateFrame("Button", nil, dungeonEraBar)
-        eBtn:SetSize(eraW, 22)
-        eBtn:SetPoint("LEFT", (i - 1) * (eraW + 4), 0)
+        eBtn:SetSize(eraW, 21)
+        eBtn:SetPoint("LEFT", (i - 1) * (eraW + 5), 0)
         PS.StyleTab(eBtn, "dark")
         eBtn.id = ed.id
 
@@ -4293,6 +4369,30 @@ local function InitTalorianUI()
         table.insert(f.eraBtns, eBtn)
     end
 
+    do
+        local nb = CreateFrame("Button", nil, dungeonEraBar)
+        nb:SetSize(166, 21)
+        nb:SetPoint("RIGHT", dungeonEraBar, "RIGHT", 0, 0)
+        PS.StylePill(nb, "dark")
+        local nbt = nb:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        nbt:SetPoint("CENTER", 0, 0)
+        nbt:SetText("Только нужные")
+        PS.ApplyFont(nbt, "B", 11)
+        nb.txt = nbt
+        nb:SetScript("OnClick", function()
+            TalorianTP_DB.onlyNeeded = not (TalorianTP_DB.onlyNeeded == true)
+            if f.RefreshButtons then f:RefreshButtons() end
+        end)
+        nb:SetScript("OnEnter", function(self)
+            GameTooltip:SetOwner(self, "ANCHOR_TOP")
+            GameTooltip:SetText("|cfffbbf24Фильтр «Только нужные»|r")
+            GameTooltip:AddLine("Скрывает подземелья, где все вещи уже освоены на 90% или нет выбранной сложности.", 0.9, 0.9, 0.9, true)
+            GameTooltip:Show()
+        end)
+        nb:SetScript("OnLeave", function() GameTooltip:Hide() end)
+        f.needDungBtn = nb
+    end
+
     function f:UpdateDungeonEraHighlight()
         local cur = TalorianTP_DB and TalorianTP_DB.dungeonEra or "WotLK"
         for _, eb in ipairs(self.eraBtns) do
@@ -4308,9 +4408,35 @@ local function InitTalorianUI()
 
     -- Область карточек (3 колонки x 8 строк = 24 слота)
     local contentFrame = CreateFrame("Frame", nil, f)
-    contentFrame:SetPoint("TOPLEFT", 16, -168)
-    contentFrame:SetPoint("BOTTOMRIGHT", -16, 46)
+    contentFrame:SetPoint("TOPLEFT", 16, -162)
+    contentFrame:SetPoint("BOTTOMRIGHT", -16, 44)
     f.contentFrame = contentFrame
+
+    do
+        local eb = CreateFrame("Frame", nil, contentFrame)
+        eb:SetSize(380, 82)
+        eb:SetPoint("CENTER", contentFrame, "CENTER", 0, 14)
+        eb:Hide()
+        local et = eb:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        et:SetPoint("TOP", eb, "TOP", 0, -4)
+        et:SetWidth(368)
+        et:SetJustifyH("CENTER")
+        PS.ApplyFont(et, "R", 12)
+        et:SetText("|cff94a3b8Все инсты в этой выборке уже закрыты или недоступны для текущей сложности.|r")
+        local rb = CreateFrame("Button", nil, eb)
+        rb:SetSize(166, 24)
+        rb:SetPoint("BOTTOM", eb, "BOTTOM", 0, 4)
+        PS.StyleBtn(rb, "dark")
+        local rbt = rb:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        rbt:SetPoint("CENTER", 0, 0)
+        rbt:SetText("Показать все инсты")
+        PS.ApplyFont(rbt, "B", 11.5)
+        rb:SetScript("OnClick", function()
+            TalorianTP_DB.onlyNeeded = false
+            if f.RefreshButtons then f:RefreshButtons() end
+        end)
+        f._emptyBox = eb
+    end
 
     local COLS = 3
     local ROWS = 8
@@ -4521,13 +4647,13 @@ local function InitTalorianUI()
         if self.bindBtn then if hdrOn then self.bindBtn:Show() else self.bindBtn:Hide() end end
         if self.statusBtn then if hdrOn then self.statusBtn:Show() else self.statusBtn:Hide() end end
 
-        local curY = -50
+        local curY = -48
         if TalorianTP:IsBlockEnabled("modeBar") then
             self.modeBar:ClearAllPoints()
             self.modeBar:SetPoint("TOPLEFT", 16, curY)
             self.modeBar:SetPoint("TOPRIGHT", -16, curY)
             self.modeBar:Show()
-            curY = curY - 30
+            curY = curY - 26
         else
             self.modeBar:Hide()
         end
@@ -4545,12 +4671,22 @@ local function InitTalorianUI()
         local nVis = math.max(1, #visTabs)
         local tW = (MAIN_W - 32 - (nVis - 1) * 4) / nVis
         for idx, tab in ipairs(visTabs) do
-            tab:SetSize(tW, 26)
+            tab:SetSize(tW, 24)
             tab:ClearAllPoints()
             tab:SetPoint("TOPLEFT", 16 + (idx - 1) * (tW + 4), curY)
         end
-        curY = curY - 30
-        self.afterTabsY = curY
+        curY = curY - 28
+        if not self._navDiv then
+            local nd = self:CreateTexture(nil, "BORDER")
+            nd:SetHeight(1)
+            nd:SetTexture("Interface\\Buttons\\WHITE8X8")
+            nd:SetVertexColor(0.62, 0.52, 0.28, 0.14)
+            self._navDiv = nd
+        end
+        self._navDiv:ClearAllPoints()
+        self._navDiv:SetPoint("TOPLEFT", 18, curY + 2)
+        self._navDiv:SetPoint("TOPRIGHT", -18, curY + 2)
+        self.afterTabsY = curY - 2
 
         if self.statusBar then
             if TalorianTP:IsBlockEnabled("bottomTools") then
@@ -4595,7 +4731,7 @@ local function InitTalorianUI()
             self.diffBar:SetPoint("TOPLEFT", 16, y)
             self.diffBar:SetPoint("TOPRIGHT", -16, y)
             self.diffBar:Show()
-            y = y - 28
+            y = y - 26
         elseif self.diffBar then
             self.diffBar:Hide()
         end
@@ -4606,7 +4742,7 @@ local function InitTalorianUI()
             self.raidEraBar:SetPoint("TOPRIGHT", -16, y)
             self.raidEraBar:Show()
             self:UpdateRaidEraHighlight()
-            y = y - 30
+            y = y - 26
             self.dungeonEraBar:Hide()
             if showDiff then
                 self.diffLabel:Show()
@@ -4625,7 +4761,7 @@ local function InitTalorianUI()
             self.dungeonEraBar:SetPoint("TOPRIGHT", -16, y)
             self.dungeonEraBar:Show()
             self:UpdateDungeonEraHighlight()
-            y = y - 30
+            y = y - 26
             if showDiff then
                 self.diffLabel:Show()
                 for _, rb in ipairs(self.raidDiffBtns) do rb:Hide() end
@@ -4882,6 +5018,21 @@ local function InitTalorianUI()
         end
 
         self:UpdateResetCDHighlight()
+        do
+            local onNeed = TalorianTP_DB and TalorianTP_DB.onlyNeeded == true
+            local nLabel = onNeed and ("|cff4ade80Только нужные (" .. #currentList .. ")|r") or "|cff94a3b8Только нужные|r"
+            if self.needRaidBtn then
+                PS.PaintBtn(self.needRaidBtn, onNeed and "green" or "dark")
+                self.needRaidBtn.txt:SetText(nLabel)
+            end
+            if self.needDungBtn then
+                PS.PaintBtn(self.needDungBtn, onNeed and "green" or "dark")
+                self.needDungBtn.txt:SetText(nLabel)
+            end
+            if self._emptyBox then
+                if activeTab <= 2 and #currentList == 0 then self._emptyBox:Show() else self._emptyBox:Hide() end
+            end
+        end
         if self.UpdateDiffButtonCounts then self:UpdateDiffButtonCounts() end
     end
 
@@ -7186,10 +7337,21 @@ do
                 end
 
                 local isHl = (expState.hlItemId and it.id == expState.hlItemId)
+                if r.bar then
+                    if isHl then
+                        r.bar:SetVertexColor(0.96, 0.78, 0.28, 0.95)
+                    elseif it.cat == "new" then
+                        r.bar:SetVertexColor(0.28, 0.86, 0.48, 0.78)
+                    elseif it.cat == "forge" then
+                        r.bar:SetVertexColor(0.96, 0.72, 0.22, 0.72)
+                    else
+                        r.bar:SetVertexColor(0.24, 0.68, 0.90, 0.55)
+                    end
+                end
                 if isHl then
-                    r.bg:SetTexture(0.32, 0.24, 0.08, 0.65)
+                    r.bg:SetVertexColor(0.24, 0.18, 0.06, 0.72)
                 else
-                    r.bg:SetTexture(0.00, 0.00, 0.00, (i % 2 == 0) and 0.44 or 0.24)
+                    r.bg:SetVertexColor(0.055, 0.062, 0.085, (i % 2 == 1) and 0.44 or 0.16)
                 end
                 r:Show()
             else
@@ -7197,6 +7359,9 @@ do
                 r.zoneDest = nil
                 r:Hide()
             end
+        end
+        if f._emptyBox then
+            if #items == 0 then f._emptyBox:Show() else f._emptyBox:Hide() end
         end
     end
 
@@ -7382,7 +7547,7 @@ do
             local btn = CreateFrame("Button", nil, parent)
             btn:SetSize(fd.w, 21)
             btn:SetPoint("TOPLEFT", x, curY)
-            PS.StyleBtn(btn, "dark")
+            PS.StylePill(btn, "dark")
             local bt = btn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
             bt:SetPoint("CENTER", 0, 0)
             bt:SetText(fd.label)
@@ -7582,7 +7747,9 @@ do
         local leftBox = CreateFrame("Frame", nil, f)
         leftBox:SetPoint("TOPLEFT", 16, -104)
         leftBox:SetSize(256, 404)
-        PS.StyleBox(leftBox, 0.42)
+        leftBox:SetBackdrop({ bgFile = "Interface\\Buttons\\WHITE8X8", edgeFile = "Interface\\Buttons\\WHITE8X8", edgeSize = 1 })
+        leftBox:SetBackdropColor(0.022, 0.026, 0.036, 0.30)
+        leftBox:SetBackdropBorderColor(0.45, 0.42, 0.34, 0.10)
 
         local zsf
         zsf = PS.AttachScroll(leftBox, VIS_ZONES * ZONE_ROW_H, ZONE_ROW_H, VIS_ZONES, function(off)
@@ -7678,7 +7845,16 @@ do
         local banner = CreateFrame("Frame", nil, f)
         banner:SetPoint("TOPLEFT", leftBox, "TOPRIGHT", 8, 0)
         banner:SetSize(512, 46)
-        PS.StyleBox(banner, 0.52)
+        banner:SetBackdrop({ bgFile = "Interface\\Buttons\\WHITE8X8" })
+        banner:SetBackdropColor(0.035, 0.040, 0.055, 0.44)
+        do
+            local bl = banner:CreateTexture(nil, "BORDER")
+            bl:SetHeight(1)
+            bl:SetPoint("BOTTOMLEFT", 6, 0)
+            bl:SetPoint("BOTTOMRIGHT", -6, 0)
+            bl:SetTexture("Interface\\Buttons\\WHITE8X8")
+            bl:SetVertexColor(0.62, 0.52, 0.28, 0.16)
+        end
 
         local selIcon = banner:CreateTexture(nil, "ARTWORK")
         selIcon:SetSize(32, 32)
@@ -7719,7 +7895,44 @@ do
         local rightBox = CreateFrame("Frame", nil, f)
         rightBox:SetPoint("TOPLEFT", banner, "BOTTOMLEFT", 0, -6)
         rightBox:SetPoint("BOTTOMRIGHT", -16, 46)
-        PS.StyleBox(rightBox, 0.42)
+        rightBox:SetBackdrop({ bgFile = "Interface\\Buttons\\WHITE8X8", edgeFile = "Interface\\Buttons\\WHITE8X8", edgeSize = 1 })
+        rightBox:SetBackdropColor(0.022, 0.026, 0.036, 0.24)
+        rightBox:SetBackdropBorderColor(0.45, 0.42, 0.34, 0.09)
+        do
+            local eb = CreateFrame("Frame", nil, rightBox)
+            eb:SetSize(330, 74)
+            eb:SetPoint("CENTER", rightBox, "CENTER", 0, 8)
+            eb:Hide()
+            local et = eb:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+            et:SetPoint("TOP", eb, "TOP", 0, -4)
+            et:SetWidth(320)
+            et:SetJustifyH("CENTER")
+            PS.ApplyFont(et, "R", 11.5)
+            et:SetText("|cff94a3b8В этом фильтре предметов не найдено.|r")
+            local rb = CreateFrame("Button", nil, eb)
+            rb:SetSize(148, 22)
+            rb:SetPoint("BOTTOM", eb, "BOTTOM", 0, 4)
+            PS.StyleBtn(rb, "dark")
+            local rbt = rb:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+            rbt:SetPoint("CENTER", 0, 0)
+            rbt:SetText("Сбросить фильтры")
+            PS.ApplyFont(rbt, "B", 11)
+            rb:SetScript("OnClick", function()
+                expState.kind = "all"
+                expState.era = "all"
+                expState.diff = 0
+                expState.status = "need"
+                expState.query = ""
+                f._suppressSearch = true
+                if f.searchEdit then f.searchEdit:SetText("") end
+                f._suppressSearch = false
+                if f.searchPh then f.searchPh:Show() end
+                if f.clearSearchBtn then f.clearSearchBtn:Hide() end
+                ResetExplorerScrolls()
+                RefreshExplorerAll(false)
+            end)
+            f._emptyBox = eb
+        end
 
         local isf
         isf = PS.AttachScroll(rightBox, VIS_ITEMS * ITEM_ROW_H, ITEM_ROW_H, VIS_ITEMS, function(off)
@@ -7745,12 +7958,36 @@ do
             r:SetPoint("TOPLEFT", 4, -(i - 1) * ITEM_ROW_H - 5)
 
             local rbg = r:CreateTexture(nil, "BACKGROUND")
-            rbg:SetAllPoints()
+            rbg:SetPoint("TOPLEFT", 1, -1)
+            rbg:SetPoint("BOTTOMRIGHT", -1, 1)
+            rbg:SetTexture("Interface\\Buttons\\WHITE8X8")
+            rbg:SetVertexColor(0.055, 0.062, 0.085, (i % 2 == 1) and 0.44 or 0.16)
             r.bg = rbg
+
+            local sep = r:CreateTexture(nil, "BORDER")
+            sep:SetHeight(1)
+            sep:SetPoint("BOTTOMLEFT", 6, 0)
+            sep:SetPoint("BOTTOMRIGHT", -6, 0)
+            sep:SetTexture("Interface\\Buttons\\WHITE8X8")
+            sep:SetVertexColor(0.42, 0.46, 0.56, 0.09)
+
+            local bar = r:CreateTexture(nil, "OVERLAY")
+            bar:SetWidth(2)
+            bar:SetPoint("TOPLEFT", r, "TOPLEFT", 1, -4)
+            bar:SetPoint("BOTTOMLEFT", r, "BOTTOMLEFT", 1, 4)
+            bar:SetTexture("Interface\\Buttons\\WHITE8X8")
+            bar:SetVertexColor(0.38, 0.72, 0.92, 0.65)
+            r.bar = bar
+
+            local hl = r:CreateTexture(nil, "HIGHLIGHT")
+            hl:SetAllPoints(r)
+            hl:SetTexture("Interface\\Buttons\\WHITE8X8")
+            hl:SetVertexColor(0.95, 0.78, 0.36, 0.14)
+            r:SetHighlightTexture(hl)
 
             local ric = r:CreateTexture(nil, "ARTWORK")
             ric:SetSize(26, 26)
-            ric:SetPoint("LEFT", 5, 0)
+            ric:SetPoint("LEFT", 6, 0)
             ric:SetTexCoord(0.08, 0.92, 0.08, 0.92)
             r.icon = ric
 
@@ -7758,6 +7995,7 @@ do
             rname:SetPoint("TOPLEFT", ric, "TOPRIGHT", 6, -1)
             rname:SetPoint("RIGHT", r, "RIGHT", -124, 0)
             rname:SetJustifyH("LEFT")
+            PS.ApplyFont(rname, "B", 11.5)
             if rname.SetWordWrap then rname:SetWordWrap(false) end
             r.name = rname
 
@@ -7765,35 +8003,37 @@ do
             rsrc:SetPoint("BOTTOMLEFT", ric, "BOTTOMRIGHT", 6, 1)
             rsrc:SetPoint("RIGHT", r, "RIGHT", -124, 0)
             rsrc:SetJustifyH("LEFT")
+            PS.ApplyFont(rsrc, "R", 10.5)
             if rsrc.SetWordWrap then rsrc:SetWordWrap(false) end
             r.source = rsrc
 
             local rstat = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
             rstat:SetPoint("TOPRIGHT", -6, -3)
             rstat:SetJustifyH("RIGHT")
+            PS.ApplyFont(rstat, "R", 11)
             r.status = rstat
 
             local rgain = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
             rgain:SetPoint("BOTTOMRIGHT", -6, 3)
             rgain:SetJustifyH("RIGHT")
+            PS.ApplyFont(rgain, "B", 11)
             r.gain = rgain
 
             r:RegisterForClicks("LeftButtonUp", "RightButtonUp")
             r:SetScript("OnEnter", function(self)
                 local it = self.itemData
                 if not it then return end
-                self.bg:SetTexture(0.24, 0.20, 0.12, 0.78)
                 if InCombatLockdown and InCombatLockdown() then return end
                 local ap = rawget(_G, "AttuneParser")
                 PS.AnchorSideTooltip(GameTooltip, self, f)
                 if ap and type(ap.BuildItemTooltip) == "function" then
-                    local ex = it.ownedLabel and ("|cff40ff80Местонахождение: " .. it.ownedLabel .. "|r") or nil
+                    local ex = it.ownedLabel and ("|cff4ade80Местонахождение: " .. it.ownedLabel .. "|r") or nil
                     ap:BuildItemTooltip(GameTooltip, it.id, {
                         link = it.link,
                         zoneId = self.zoneDest and self.zoneDest.attune or nil,
                         diffMask = it.diffMask,
                         extraLine = ex,
-                        hint = "|cff94a3b8ЛКМ/Shift+ЛКМ: ссылка в чат | Ctrl+ЛКМ: примерить | ПКМ: боссы|r",
+                        hint = "|cff64748bЛКМ: осмотр  ·  Shift+ЛКМ: в чат  ·  Ctrl+ЛКМ: примерить  ·  ПКМ: источник|r",
                     })
                 elseif it.link then
                     GameTooltip:ClearLines()
@@ -7801,9 +8041,8 @@ do
                 end
                 GameTooltip:Show()
             end)
-            r:SetScript("OnLeave", function(self)
+            r:SetScript("OnLeave", function()
                 GameTooltip:Hide()
-                self.bg:SetTexture(0.00, 0.00, 0.00, (i % 2 == 0) and 0.44 or 0.24)
             end)
             r:SetScript("OnClick", function(self, mBtn)
                 local it = self.itemData
@@ -10562,7 +10801,9 @@ function TTP.BuildServerCtrlPanel(parent, mainF)
         local c = CreateFrame("Frame", nil, panel)
         c:SetSize(colW, colH)
         c:SetPoint("TOPLEFT", panel, "TOPLEFT", (i - 1) * (colW + gap), -2)
-        PS.StyleBox(c, 0.48, false)
+        c:SetBackdrop({ bgFile = "Interface\\Buttons\\WHITE8X8", edgeFile = "Interface\\Buttons\\WHITE8X8", edgeSize = 1 })
+        c:SetBackdropColor(0.025, 0.030, 0.042, 0.36)
+        c:SetBackdropBorderColor(0.45, 0.42, 0.34, 0.10)
         cols[i] = c
     end
     local c1, c2, c3 = cols[1], cols[2], cols[3]
