@@ -1,5 +1,5 @@
 --[[
-    TalorianTP v4.3.10 (WoW Prime)
+    TalorianTP v4.3.11 (WoW Prime)
     Автоматический телепорт и помощник спутника Талориана.
     Полная поддержка кириллицы UTF-8, навигации по госсип-меню WoW Prime,
     модульной настройки блоков UI, базы предметов TalorianLootDB и интеграции с AttuneParser.
@@ -8,7 +8,7 @@
 TalorianTP = {}
 TalorianTP_DB = TalorianTP_DB or {}
 
-local TALORIAN_VERSION = "4.3.10"
+local TALORIAN_VERSION = "4.3.11"
 TalorianTP.VERSION = TALORIAN_VERSION
 local MAIN_W = 896
 local ADDON_PREFIX = "|cff38bdf8[Talorian]|r "
@@ -499,32 +499,67 @@ end
 -- Отслеживание КД (Raid Locks)
 ---------------------------------------------------------------------------
 local lockedInstances = {}
+TalorianTP._lockedByDiff = {}
 
 local function RefreshRaidLocks()
     lockedInstances = {}
+    local byDiff = {}
+    TalorianTP._lockedByDiff = byDiff
     local num = GetNumSavedInstances()
     for i = 1, num do
-        local name, id, reset, difficulty, locked, extended, isRaid, maxPlayers, difficultyName = GetSavedInstanceInfo(i)
-        if locked and name then
+        local name, id, reset, difficulty, locked, extended, instanceIDMostSig, isRaid, maxPlayers, difficultyName = GetSavedInstanceInfo(i)
+        if name and (locked or extended) and (reset == nil or reset > 0) then
             local nNorm = TalorianTP_Norm(name)
             lockedInstances[nNorm] = true
+            local dMap = byDiff[nNorm]
+            if not dMap then dMap = {}; byDiff[nNorm] = dMap end
+            local dNum = tonumber(difficulty) or 0
+            local mp = tonumber(maxPlayers) or 0
+            if isRaid or mp >= 10 then
+                if mp == 10 or (mp == 0 and (dNum == 1 or dNum == 3)) then
+                    dMap[1] = true
+                    dMap[3] = true
+                elseif mp == 25 or (mp == 0 and (dNum == 2 or dNum == 4)) then
+                    dMap[2] = true
+                    dMap[4] = true
+                else
+                    dMap.any = true
+                end
+            else
+                if dNum >= 1 and dNum <= 3 then
+                    dMap[dNum] = true
+                else
+                    dMap.any = true
+                end
+            end
         end
     end
 end
+TalorianTP.RefreshRaidLocks = RefreshRaidLocks
 
-local function IsInstanceLocked(destName)
+local function IsInstanceLocked(destName, diffId, isRaid, exp)
     if not destName then return false end
     local dNorm = TalorianTP_Norm(destName)
-    if lockedInstances[dNorm] then return true end
+    local byDiff = TalorianTP._lockedByDiff or {}
+    local useDiff = (diffId ~= nil) and not (isRaid and (exp == "Classic" or exp == "TBC"))
+    local function MatchesDiff(lockName)
+        if not useDiff then return true end
+        local dMap = byDiff[lockName]
+        if not dMap then return true end
+        if dMap.any then return true end
+        return dMap[diffId] == true
+    end
+    if lockedInstances[dNorm] and MatchesDiff(dNorm) then return true end
     for lockName, _ in pairs(lockedInstances) do
         local mismatch = (dNorm == "стратхольм" and lockName:find("очищен", 1, true))
             or (lockName == "стратхольм" and dNorm:find("очищен", 1, true))
-        if not mismatch and (lockName:find(dNorm, 1, true) or dNorm:find(lockName, 1, true)) then
+        if not mismatch and (lockName:find(dNorm, 1, true) or dNorm:find(lockName, 1, true)) and MatchesDiff(lockName) then
             return true
         end
     end
     return false
 end
+TalorianTP.IsInstanceLocked = IsInstanceLocked
 
 ---------------------------------------------------------------------------
 -- Проверка присутствия, авто-призыв и метка Талориана
@@ -1158,6 +1193,7 @@ function TalorianTP_SetTarget(destName)
     if mainUI and mainUI.RefreshButtons then
         mainUI:RefreshButtons()
     end
+    if TalorianTP._RefreshPrimeHub then TalorianTP._RefreshPrimeHub() end
 
     -- Если аддон отключен, не призываем, не берем в таргет и не ставим метку
     if not (TalorianTP_DB and TalorianTP_DB.enabled) then
@@ -1195,6 +1231,7 @@ function TalorianTP_SetMode(modeId)
     if mainUI and mainUI.UpdateModeHighlight then
         mainUI:UpdateModeHighlight()
     end
+    if TalorianTP._RefreshPrimeHub then TalorianTP._RefreshPrimeHub() end
 
     if not (TalorianTP_DB and TalorianTP_DB.enabled) then
         targetPollTimer = 0
@@ -1715,7 +1752,8 @@ local function ShowDestTooltip(btn)
         GameTooltip:AddLine("Модуль AttuneParser не загружен.", 0.8, 0.5, 0.3)
     end
 
-    if IsInstanceLocked(data.name) then
+    local tipDiff = data.isRaid and (TalorianTP_DB and TalorianTP_DB.raidDiff or 1) or (TalorianTP_DB and TalorianTP_DB.dungeonDiff or 1)
+    if IsInstanceLocked(data.name, tipDiff, data.isRaid, data.exp) then
         GameTooltip:AddLine(" ")
         GameTooltip:AddLine("|cff4ade80КД сохранено (зелёная карточка)|r", 1, 1, 1)
     end
@@ -2778,6 +2816,7 @@ CreateNoticeFrame = function()
     nf:SetBackdropColor(0.08, 0.07, 0.06, 0.94)
 
     local txt = nf:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    if PS and PS.ApplyFont then PS.ApplyFont(txt, "B", 12) end
     if txt.GetFont and txt.SetFont then
         local fontPath, fontSize, fontFlags = txt:GetFont()
         if fontPath then
@@ -3021,7 +3060,7 @@ do
         row:SetSize(w, h or 20)
         local hl = row:CreateTexture(nil, "HIGHLIGHT")
         hl:SetAllPoints(row)
-        hl:SetTexture(WHITE)
+        hl:SetTexture("Interface\\Buttons\\WHITE8X8")
         hl:SetVertexColor(0.95, 0.78, 0.36, 0.08)
         row:SetHighlightTexture(hl)
         local chk = CreateFrame("Frame", nil, row)
@@ -3029,8 +3068,10 @@ do
         chk:SetPoint("LEFT", row, "LEFT", 2, 0)
         PS.StyleBox(chk, 0.72, false)
         local mk = chk:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+        PS.ApplyFont(mk, "B", 11)
         mk:SetPoint("CENTER", 0, 0)
         local txt = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        PS.ApplyFont(txt, "R", 12)
         txt:SetPoint("LEFT", chk, "RIGHT", 6, 0)
         txt:SetPoint("RIGHT", row, "RIGHT", -4, 0)
         txt:SetJustifyH("LEFT")
@@ -3069,6 +3110,7 @@ do
         if x and y then b:SetPoint("TOPLEFT", parent, "TOPLEFT", x, y) end
         PS.StyleBtn(b, kind or "dark")
         local fs = b:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        PS.ApplyFont(fs, "B", 11.5)
         fs:SetPoint("CENTER", 0, 0)
         fs:SetText(text)
         b.txt = fs
@@ -3091,10 +3133,12 @@ do
         f.settingsPanel = sp
 
         local sTitle = sp:CreateFontString(nil, "OVERLAY", "GameFontHighlightLarge")
+        PS.ApplyFont(sTitle, "H", 15)
         sTitle:SetPoint("TOPLEFT", 4, -2)
         sTitle:SetText("|cfffce08cНастройка интерфейса и быстрые макросы|r")
 
         local sDesc = sp:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        PS.ApplyFont(sDesc, "R", 11.5)
         sDesc:SetPoint("TOPLEFT", 4, -22)
         sDesc:SetJustifyH("LEFT")
         sDesc:SetText("|cff94a3b8Отключайте лишние блоки интерфейса в реальном времени или создавайте макросы в /macro.|r")
@@ -3109,9 +3153,9 @@ do
             local d = p:CreateTexture(nil, "ARTWORK")
             d:SetTexture("Interface\\Buttons\\WHITE8X8")
             if isGold then
-                d:SetVertexColor(0.95, 0.78, 0.28, 0.25)
+                d:SetVertexColor(0.95, 0.78, 0.28, 0.20)
             else
-                d:SetVertexColor(1, 1, 1, 0.09)
+                d:SetVertexColor(0.68, 0.56, 0.28, 0.14)
             end
             d:SetHeight(1)
             d:SetPoint("TOPLEFT", pad or 10, y)
@@ -3125,9 +3169,11 @@ do
         local macroCard = CreateFrame("Frame", nil, sp)
         macroCard:SetPoint("TOPLEFT", 2, -46)
         macroCard:SetSize(426, 154)
-        PS.StyleBox(macroCard, 0.48, false)
+        PS.StyleBox(macroCard, 0.44, false)
+        macroCard:SetBackdropBorderColor(0.48, 0.44, 0.34, 0.09)
 
         local mbTitle = macroCard:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+        PS.ApplyFont(mbTitle, "H", 13.5)
         mbTitle:SetPoint("TOPLEFT", 10, -8)
         mbTitle:SetText("|cffffd200Быстрые макросы персонажа (/macro)|r")
 
@@ -3148,6 +3194,7 @@ do
         AddDiv(macroCard, -90, 10, false)
 
         local delHint = macroCard:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+        PS.ApplyFont(delHint, "R", 11)
         delHint:SetPoint("TOPLEFT", 10, -96)
         delHint:SetText("Очистка макросов TalorianTP:")
 
@@ -3163,9 +3210,11 @@ do
         blkCard:SetPoint("TOPLEFT", 2, -206)
         blkCard:SetPoint("BOTTOMLEFT", 2, 2)
         blkCard:SetWidth(426)
-        PS.StyleBox(blkCard, 0.48, false)
+        PS.StyleBox(blkCard, 0.44, false)
+        blkCard:SetBackdropBorderColor(0.48, 0.44, 0.34, 0.09)
 
         local bcTitle = blkCard:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+        PS.ApplyFont(bcTitle, "H", 13.5)
         bcTitle:SetPoint("TOPLEFT", 10, -8)
         bcTitle:SetText("|cffffd200Отображаемые блоки главного окна|r")
 
@@ -3205,6 +3254,7 @@ do
         end
 
         local tipFoot = blkCard:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+        PS.ApplyFont(tipFoot, "R", 11)
         tipFoot:SetPoint("BOTTOMLEFT", 10, 8)
         tipFoot:SetPoint("BOTTOMRIGHT", -10, 8)
         tipFoot:SetJustifyH("LEFT")
@@ -3215,9 +3265,11 @@ do
         srvCard:SetPoint("TOPLEFT", 436, -46)
         srvCard:SetPoint("TOPRIGHT", -2, -46)
         srvCard:SetHeight(124)
-        PS.StyleBox(srvCard, 0.48, false)
+        PS.StyleBox(srvCard, 0.44, false)
+        srvCard:SetBackdropBorderColor(0.48, 0.44, 0.34, 0.09)
 
         local scTitle = srvCard:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+        PS.ApplyFont(scTitle, "H", 13.5)
         scTitle:SetPoint("TOPLEFT", 12, -8)
         scTitle:SetText("|cffffd200Блоки внутри «Спутники и Наборы»|r")
 
@@ -3245,15 +3297,18 @@ do
         local creditsBox = CreateFrame("Frame", nil, sp)
         creditsBox:SetPoint("TOPLEFT", 436, -176)
         creditsBox:SetPoint("BOTTOMRIGHT", -2, 2)
-        PS.StyleBox(creditsBox, 0.48, false)
+        PS.StyleBox(creditsBox, 0.44, false)
+        creditsBox:SetBackdropBorderColor(0.48, 0.44, 0.34, 0.09)
 
         local crTitle = creditsBox:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+        PS.ApplyFont(crTitle, "H", 13.5)
         crTitle:SetPoint("TOPLEFT", 12, -10)
         crTitle:SetText("|cffffd200О проекте TalorianTP|r |cff38bdf8v" .. TALORIAN_VERSION .. "|r")
 
         AddDiv(creditsBox, -27, 12, false)
 
         local crText = creditsBox:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        PS.ApplyFont(crText, "R", 11.5)
         crText:SetPoint("TOPLEFT", 12, -34)
         crText:SetPoint("RIGHT", -12, 0)
         crText:SetJustifyH("LEFT")
@@ -3267,14 +3322,16 @@ do
         f.creditsText = crText
 
         local bugLabel = creditsBox:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+        PS.ApplyFont(bugLabel, "R", 11)
         bugLabel:SetPoint("TOPLEFT", 12, -120)
         bugLabel:SetText("Ссылка для копирования (Ctrl+C):")
 
         local bugEdit = CreateFrame("EditBox", "TalorianBugLinkEditBox", creditsBox)
         bugEdit:SetSize(250, 22)
         bugEdit:SetPoint("TOPLEFT", 12, -136)
-        PS.StyleBox(bugEdit, 0.65)
+        if PS.StyleInput then PS.StyleInput(bugEdit) else PS.StyleBox(bugEdit, 0.65) end
         PS.WireEditBox(bugEdit)
+        PS.ApplyFont(bugEdit, "R", 11.5)
         if bugEdit.SetTextInsets then bugEdit:SetTextInsets(6, 6, 0, 0) end
         if bugEdit.SetText then bugEdit:SetText("https://t.me/sodooqie") end
         bugEdit:SetScript("OnEscapePressed", function(self) if self.ClearFocus then self:ClearFocus() end end)
@@ -3325,10 +3382,12 @@ do
         wEmblem:SetPoint("TOPLEFT", wf, "TOPLEFT", 14, -12)
 
         local wTitle = wf:CreateFontString(nil, "OVERLAY", "GameFontHighlightLarge")
+        PS.ApplyFont(wTitle, "H", 15)
         wTitle:SetPoint("TOPLEFT", 50, -11)
         wTitle:SetText("|cfffce08cНастройка интерфейса TalorianTP v" .. TALORIAN_VERSION .. "|r")
 
         local wSub = wf:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        PS.ApplyFont(wSub, "R", 11.5)
         wSub:SetPoint("TOPLEFT", 50, -31)
         wSub:SetPoint("TOPRIGHT", -46, -31)
         wSub:SetJustifyH("LEFT")
@@ -3346,6 +3405,7 @@ do
 
         -- Quick Presets Row
         local preLbl = wf:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+        PS.ApplyFont(preLbl, "B", 11.5)
         preLbl:SetPoint("TOPLEFT", 16, -66)
         preLbl:SetText("|cffffd200Готовые наборы:|r")
 
@@ -3362,7 +3422,8 @@ do
         local listBox = CreateFrame("Frame", nil, wf)
         listBox:SetPoint("TOPLEFT", 14, -90)
         listBox:SetPoint("BOTTOMRIGHT", -14, 48)
-        PS.StyleBox(listBox, 0.50, false)
+        PS.StyleBox(listBox, 0.44, false)
+        listBox:SetBackdropBorderColor(0.48, 0.44, 0.34, 0.09)
 
         local VIS = 7
         local ROW_H = 50
@@ -3380,10 +3441,21 @@ do
             r:SetHeight(ROW_H - 2)
             r:SetPoint("TOPLEFT", sf, "TOPLEFT", 0, -(i - 1) * ROW_H)
             r:SetPoint("TOPRIGHT", sf, "TOPRIGHT", -16, -(i - 1) * ROW_H)
-            local rowAlpha = ((i % 2) == 1) and 0.44 or 0.30
-            PS.StyleBox(r, rowAlpha, false)
-            r:SetScript("OnEnter", function(self) PS.StyleBox(self, 0.56, true) end)
-            r:SetScript("OnLeave", function(self) PS.StyleBox(self, rowAlpha, false) end)
+            local rBg = r:CreateTexture(nil, "BACKGROUND")
+            rBg:SetAllPoints(r)
+            rBg:SetTexture("Interface\\Buttons\\WHITE8X8")
+            rBg:SetVertexColor(0.055, 0.062, 0.085, (i % 2) == 1 and 0.38 or 0.16)
+            local rSep = r:CreateTexture(nil, "BORDER")
+            rSep:SetHeight(1)
+            rSep:SetPoint("BOTTOMLEFT", 6, 0)
+            rSep:SetPoint("BOTTOMRIGHT", -6, 0)
+            rSep:SetTexture("Interface\\Buttons\\WHITE8X8")
+            rSep:SetVertexColor(0.42, 0.46, 0.56, 0.09)
+            local rHl = r:CreateTexture(nil, "HIGHLIGHT")
+            rHl:SetAllPoints(r)
+            rHl:SetTexture("Interface\\Buttons\\WHITE8X8")
+            rHl:SetVertexColor(0.95, 0.78, 0.36, 0.10)
+            r:SetHighlightTexture(rHl)
 
             local chk = CreateFrame("Frame", nil, r)
             chk:SetSize(18, 18)
@@ -3392,16 +3464,19 @@ do
             r.chk = chk
 
             local mk = chk:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+            PS.ApplyFont(mk, "B", 11.5)
             mk:SetPoint("CENTER", 0, 0)
             r.mk = mk
 
             local ttl = r:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+            PS.ApplyFont(ttl, "B", 12)
             ttl:SetPoint("TOPLEFT", chk, "TOPRIGHT", 8, 1)
             ttl:SetPoint("RIGHT", r, "RIGHT", -8, 0)
             ttl:SetJustifyH("LEFT")
             r.ttl = ttl
 
             local dsc = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+            PS.ApplyFont(dsc, "R", 11)
             dsc:SetPoint("TOPLEFT", ttl, "BOTTOMLEFT", 0, -2)
             dsc:SetPoint("BOTTOMRIGHT", r, "BOTTOMRIGHT", -8, 4)
             dsc:SetJustifyH("LEFT")
@@ -3443,6 +3518,7 @@ do
         end
 
         local footNote = wf:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+        PS.ApplyFont(footNote, "R", 11)
         footNote:SetPoint("BOTTOMLEFT", 16, 17)
         footNote:SetText("Вы всегда можете изменить набор в Настройках.")
 
@@ -3561,6 +3637,7 @@ local function InitTalorianUI()
     statusBtn:SetPoint("RIGHT", closeBtn, "LEFT", -8, 0)
     PS.StyleBtn(statusBtn, "green")
     local statusTxt = statusBtn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    PS.ApplyFont(statusTxt, "B", 11.5)
     statusTxt:SetPoint("CENTER", 0, 0)
     statusBtn.txt = statusTxt
     f.statusBtn = statusBtn
@@ -3597,7 +3674,9 @@ local function InitTalorianUI()
         f:UpdateStatusButton()
         if f.UpdateStatusNote then f:UpdateStatusNote() end
         if f.RefreshButtons then f:RefreshButtons() end
-        if minimapButton and minimapButton.UpdateVisualState then minimapButton:UpdateVisualState() end
+        local mb = TalorianTP._minimapBtn or rawget(_G, "TalorianMinimapButton")
+        if mb and mb.UpdateVisualState then mb:UpdateVisualState() end
+        if TalorianTP._RefreshPrimeHub then TalorianTP._RefreshPrimeHub() end
         local st = TalorianTP_DB.enabled and "|cff00ff88включен|r" or "|cffff4444выключен|r"
         DEFAULT_CHAT_FRAME:AddMessage(ADDON_PREFIX .. "Аддон " .. st)
     end)
@@ -3608,6 +3687,7 @@ local function InitTalorianUI()
     bindBtn:SetPoint("RIGHT", statusBtn, "LEFT", -6, 0)
     PS.StyleBtn(bindBtn, "dark")
     local bindTxt = bindBtn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    PS.ApplyFont(bindTxt, "B", 11.5)
     bindTxt:SetPoint("CENTER", 0, 0)
     bindBtn.txt = bindTxt
     f.bindBtn = bindBtn
@@ -3628,6 +3708,7 @@ local function InitTalorianUI()
     PS.StyleBtn(resetBtn, "dark")
 
     local resetTxt = resetBtn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    PS.ApplyFont(resetTxt, "B", 11.5)
     resetTxt:SetPoint("CENTER", 0, 0)
     resetTxt:SetText("|cfff7dfb5Сброс КД · 100 |TInterface\\Icons\\INV_Misc_Coin_02:12|t|r")
     resetBtn.txt = resetTxt
@@ -3659,6 +3740,7 @@ local function InitTalorianUI()
     f.modeBar = modeBar
 
     local modeLabel = modeBar:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    PS.ApplyFont(modeLabel, "B", 11.5)
     modeLabel:SetPoint("LEFT", 0, 0)
     modeLabel:SetText("|cff94a3b8Режим:|r")
 
@@ -3742,6 +3824,7 @@ local function InitTalorianUI()
     f.diffBar = diffBar
 
     local diffLabel = diffBar:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    PS.ApplyFont(diffLabel, "B", 11.5)
     diffLabel:SetPoint("LEFT", 0, 0)
     diffLabel:SetText("|cffffd200Сложность:|r")
     f.diffLabel = diffLabel
@@ -3814,6 +3897,7 @@ local function InitTalorianUI()
     raidSingleBtn:SetPoint("LEFT", 74, 0)
     PS.StyleBtn(raidSingleBtn, "green")
     raidSingleBtn.txt = raidSingleBtn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    PS.ApplyFont(raidSingleBtn.txt, "B", 11.5)
     raidSingleBtn.txt:SetPoint("CENTER", 0, 0)
     raidSingleBtn.txt:SetText("|cff9fe88aЕдиная сложность (для всех вещей)|r")
     raidSingleBtn:SetScript("OnEnter", function(self) ShowDiffBtnTooltip(self) end)
@@ -3855,6 +3939,7 @@ local function InitTalorianUI()
     dungSingleBtn:SetPoint("LEFT", 74, 0)
     PS.StyleBtn(dungSingleBtn, "green")
     dungSingleBtn.txt = dungSingleBtn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    PS.ApplyFont(dungSingleBtn.txt, "B", 11.5)
     dungSingleBtn.txt:SetPoint("CENTER", 0, 0)
     dungSingleBtn.txt:SetText("|cff9fe88aЕдиная сложность (обычный режим)|r")
     dungSingleBtn:SetScript("OnEnter", function(self) ShowDiffBtnTooltip(self) end)
@@ -3883,6 +3968,7 @@ local function InitTalorianUI()
         qBtn:RegisterForClicks("LeftButtonUp")
 
         qBtn.txt = qBtn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        PS.ApplyFont(qBtn.txt, "B", 11.5)
         qBtn.txt:SetPoint("CENTER", 0, 0)
         qBtn.txt:SetText("|cffffd200" .. qr.label .. "|r")
 
@@ -3929,6 +4015,7 @@ local function InitTalorianUI()
     fourMacroBtn:SetPoint("LEFT", quickX + 4, 0)
     PS.StyleBtn(fourMacroBtn, "dark")
     local fmtTxt = fourMacroBtn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    PS.ApplyFont(fmtTxt, "B", 11)
     fmtTxt:SetPoint("CENTER", 0, 0)
     fmtTxt:SetText("|cffffd200+4M|r")
     fourMacroBtn.txt = fmtTxt
@@ -3971,7 +4058,7 @@ local function InitTalorianUI()
         end
     end
 
-    function f:UpdateDiffButtonCounts()
+    function f:UpdateDiffButtonCounts(preList, preZaMap)
         local activeTab = TalorianTP_DB and TalorianTP_DB.activeTab or 1
         if activeTab == 3 or activeTab == 4 or activeTab == 5 then return end
 
@@ -3982,12 +4069,12 @@ local function InitTalorianUI()
             local raidEra = TalorianTP_DB and TalorianTP_DB.raidEra or "All"
             local isEraSingle = (raidEra == "TBC" or raidEra == "Classic")
             local curDiff = TalorianTP_DB and TalorianTP_DB.raidDiff or 1
-            local list = GetCurrentRaidList()
+            local list = preList or GetCurrentRaidList()
 
-            local zaMap = {}
+            local zaMap = preZaMap or {}
             if ap and ap.GetZoneAnalysis then
                 for _, r in ipairs(list) do
-                    if r.attune then
+                    if r.attune and not zaMap[r.attune] then
                         -- Passing diffId = curDiff guarantees a 100% cache hit against RefreshButtons() while still holding full byDiff[1..maxDiffs]
                         zaMap[r.attune] = ap:GetZoneAnalysis(r.attune, { diffId = curDiff, isRaid = true, exp = r.exp, scope = "hero" })
                     end
@@ -4114,11 +4201,11 @@ local function InitTalorianUI()
         elseif activeTab == 2 then
             local dungeonEra = TalorianTP_DB and TalorianTP_DB.dungeonEra or "WotLK"
             local curDiff = TalorianTP_DB and TalorianTP_DB.dungeonDiff or 1
-            local list = GetCurrentDungeonList()
-            local zaMap = {}
+            local list = preList or GetCurrentDungeonList()
+            local zaMap = preZaMap or {}
             if ap and ap.GetZoneAnalysis then
                 for _, d in ipairs(list) do
-                    if d.attune then
+                    if d.attune and not zaMap[d.attune] then
                         zaMap[d.attune] = ap:GetZoneAnalysis(d.attune, { diffId = curDiff, isRaid = false, exp = d.exp, scope = "hero" })
                     end
                 end
@@ -4549,6 +4636,7 @@ local function InitTalorianUI()
         mBtn:SetPoint("RIGHT", btn, "RIGHT", -5, 0)
         PS.StyleBtn(mBtn, "dark")
         local mTxt = mBtn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        PS.ApplyFont(mTxt, "B", 10.5)
         mTxt:SetPoint("CENTER", 0, 0)
         mTxt:SetText("|cffffd200+M|r")
         mBtn.txt = mTxt
@@ -4884,6 +4972,7 @@ local function InitTalorianUI()
 
         local ap = rawget(_G, "AttuneParser")
         local showCardProg = TalorianTP:IsBlockEnabled("cardProgress")
+        local zaCache = {}
         local totalSlots = #self.destButtons
         for slotIdx = 1, totalSlots do
             local btn = self.destButtons[slotIdx]
@@ -4896,11 +4985,11 @@ local function InitTalorianUI()
                 local subStr = data.subText or (data.exp .. " - " .. data.short)
                 btn.subtitle:SetText(subStr)
 
+                local curD = data.isRaid and raidDiff or dungeonDiff
                 local isSelected = (data.name == targetRaid)
-                local hasLock = IsInstanceLocked(data.name)
+                local hasLock = IsInstanceLocked(data.name, curD, data.isRaid, data.exp)
                 PS.PaintCardRow(btn, isSelected, hasLock)
 
-                local curD = data.isRaid and raidDiff or dungeonDiff
                 if showCardProg and ap and ap.GetZoneAnalysis and data.attune then
                     local za = ap:GetZoneAnalysis(data.attune, {
                         diffId = curD,
@@ -4908,6 +4997,7 @@ local function InitTalorianUI()
                         exp = data.exp,
                         scope = "hero",
                     })
+                    if za then zaCache[data.attune] = za end
                     if za and za.modeAvailable == false then
                         btn.badge:SetText("|cff666666-|r")
                         btn.badge:SetTextColor(0.5, 0.5, 0.5, 1)
@@ -5033,7 +5123,7 @@ local function InitTalorianUI()
                 if activeTab <= 2 and #currentList == 0 then self._emptyBox:Show() else self._emptyBox:Hide() end
             end
         end
-        if self.UpdateDiffButtonCounts then self:UpdateDiffButtonCounts() end
+        if self.UpdateDiffButtonCounts then self:UpdateDiffButtonCounts(currentList, zaCache) end
     end
 
     -- Нижняя строка состояния (с отступом от сетки кнопок телепорта)
@@ -5044,6 +5134,7 @@ local function InitTalorianUI()
     f.statusBar = statusBar
 
     local statusNote = statusBar:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    PS.ApplyFont(statusNote, "R", 11.5)
     statusNote:SetPoint("LEFT", 0, 0)
     statusNote:SetJustifyH("LEFT")
     if statusNote.SetWordWrap then statusNote:SetWordWrap(false) end
@@ -5070,6 +5161,7 @@ local function InitTalorianUI()
     analysisBtn:SetPoint("RIGHT", createDestMacroBtn, "LEFT", -6, 0)
     PS.StyleBtn(analysisBtn, "dark")
     local abTxt = analysisBtn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    PS.ApplyFont(abTxt, "B", 11.5)
     abTxt:SetPoint("CENTER", 0, 0)
     abTxt:SetText("|cfff7dfb5Вещи по инстам|r")
     analysisBtn.txt = abTxt
@@ -5091,6 +5183,7 @@ local function InitTalorianUI()
     PS.StyleBtn(atlasBtn, "dark")
     atlasBtn:RegisterForClicks("LeftButtonUp", "RightButtonUp")
     local atlTxt = atlasBtn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    PS.ApplyFont(atlTxt, "B", 11.5)
     atlTxt:SetPoint("CENTER", 0, 0)
     atlTxt:SetText("|cffffd200Атлас и Топ|r")
     atlasBtn.txt = atlTxt
@@ -5130,6 +5223,7 @@ local function InitTalorianUI()
 
     PS.StyleBtn(createDestMacroBtn, "dark")
     local cdmTxt = createDestMacroBtn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    PS.ApplyFont(cdmTxt, "B", 11.5)
     cdmTxt:SetPoint("CENTER", 0, 0)
     cdmTxt:SetText("|cfff7dfb5Создать макрос|r")
     createDestMacroBtn.txt = cdmTxt
@@ -5168,14 +5262,17 @@ end
 function TalorianTP:OpenUI(tabId)
     TalorianTP_DB = TalorianTP_DB or {}
     self:EnsureUIDB()
-    local ui = InitTalorianUI()
-    if ui.ApplyBlockLayout then ui:ApplyBlockLayout() end
     if tabId then
         if tabId ~= 5 or self:IsBlockEnabled("tabServer") then
             TalorianTP_DB.activeTab = tabId
-            if ui.SwitchTab then ui:SwitchTab(tabId) end
         end
     end
+    local alreadyInit = (mainUI ~= nil)
+    local ui = InitTalorianUI()
+    if alreadyInit and ui.ApplyBlockLayout then
+        ui:ApplyBlockLayout()
+    end
+    ui._skipNextShowRefresh = true
     ui:Show()
     RaiseFrameFront(ui)
     if TalorianTP_DB and not TalorianTP_DB.uiOnboardingDone and not self._onboardingAutoOpened then
@@ -5204,10 +5301,13 @@ local function CreateKeyCaptureFrame()
     PS.ApplyWindow(kf)
 
     local title = kf:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+    PS.ApplyFont(title, "H", 14.5)
     title:SetPoint("TOP", 0, -18)
     title:SetText("|cfffce08cНазначение клавиши взаимодействия|r")
 
     local desc = kf:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    PS.ApplyFont(desc, "R", 12)
+    if desc.SetSpacing then desc:SetSpacing(3) end
     desc:SetPoint("TOP", 0, -48)
     desc:SetText("|cffede3c7Нажмите любую клавишу клавиатуры\nили кнопку мыши (BUTTON3, 4, 5)...|r")
 
@@ -5216,6 +5316,7 @@ local function CreateKeyCaptureFrame()
     cancelBtn:SetPoint("BOTTOM", 0, 16)
     PS.StyleBtn(cancelBtn, "red")
     local cancelTxt = cancelBtn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    PS.ApplyFont(cancelTxt, "B", 12)
     cancelTxt:SetPoint("CENTER", 0, 0)
     cancelTxt:SetText("Отмена")
     cancelBtn:SetScript("OnClick", function() kf:Hide() end)
@@ -5402,6 +5503,7 @@ local function CreateMinimapButton()
             if mainUI and mainUI.UpdateStatusButton then mainUI:UpdateStatusButton() end
             if mainUI and mainUI.UpdateStatusNote then mainUI:UpdateStatusNote() end
             if btn.UpdateVisualState then btn:UpdateVisualState() end
+            if TalorianTP._RefreshPrimeHub then TalorianTP._RefreshPrimeHub() end
             local st = TalorianTP_DB.enabled and "|cff00ff88включен|r" or "|cffff4444выключен|r"
             DEFAULT_CHAT_FRAME:AddMessage(ADDON_PREFIX .. "Аддон " .. st)
         end
@@ -5430,6 +5532,7 @@ local function CreateMinimapButton()
 
     if mmOn then btn:Show() else btn:Hide() end
     minimapButton = btn
+    TalorianTP._minimapBtn = btn
     return btn
 end
 
@@ -5593,6 +5696,13 @@ local function RegisterTalorianPrimeHub(forceKeep)
                 if mainUI and mainUI:IsVisible() then mainUI:Hide() else TalorianTP:OpenUI() end
             end,
         })
+    end
+end
+
+function TalorianTP._RefreshPrimeHub()
+    local ph = rawget(_G, "PrimeHub")
+    if ph and type(ph.Refresh) == "function" then
+        pcall(ph.Refresh, ph)
     end
 end
 
@@ -7549,6 +7659,7 @@ do
             btn:SetPoint("TOPLEFT", x, curY)
             PS.StylePill(btn, "dark")
             local bt = btn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+            PS.ApplyFont(bt, "B", 11.5)
             bt:SetPoint("CENTER", 0, 0)
             bt:SetText(fd.label)
             btn.txt = bt
@@ -7586,6 +7697,7 @@ do
         f._emblem = anEmb
 
         local title = f:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+        PS.ApplyFont(title, "H", 15)
         title:SetPoint("TOPLEFT", 42, -12)
         title:SetText("|cfffce08cВещи по рейдам и подземельям|r")
 
@@ -7603,6 +7715,7 @@ do
         refreshHdrBtn:SetPoint("RIGHT", closeBtn, "LEFT", -6, 0)
         PS.StyleBtn(refreshHdrBtn, "dark")
         local rht = refreshHdrBtn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        PS.ApplyFont(rht, "B", 11.5)
         rht:SetPoint("CENTER", 0, 0)
         rht:SetText("Обновить")
         refreshHdrBtn:SetScript("OnClick", function()
@@ -7617,6 +7730,7 @@ do
         chatBtn:SetPoint("RIGHT", refreshHdrBtn, "LEFT", -6, 0)
         PS.StyleBtn(chatBtn, "dark")
         local cbt = chatBtn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        PS.ApplyFont(cbt, "B", 11.5)
         cbt:SetPoint("CENTER", 0, 0)
         cbt:SetText("Сводка в чат")
         chatBtn:SetScript("OnClick", function()
@@ -7640,6 +7754,7 @@ do
         end)
 
         local summaryTxt = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        PS.ApplyFont(summaryTxt, "R", 11.5)
         summaryTxt:SetPoint("TOPLEFT", 16, -33)
         summaryTxt:SetPoint("RIGHT", -16, 0)
         summaryTxt:SetJustifyH("LEFT")
@@ -7867,6 +7982,7 @@ do
         targetBtn:SetPoint("RIGHT", -8, 0)
         PS.StyleBtn(targetBtn, "gold")
         local tbt = targetBtn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        PS.ApplyFont(tbt, "B", 11.5)
         tbt:SetPoint("CENTER", 0, 0)
         tbt:SetText("Цель Талориана")
         targetBtn.txt = tbt
@@ -7879,6 +7995,7 @@ do
         f.targetBtn = targetBtn
 
         local selTitle = banner:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+        PS.ApplyFont(selTitle, "H", 14)
         selTitle:SetPoint("TOPLEFT", selIcon, "TOPRIGHT", 8, -2)
         selTitle:SetPoint("RIGHT", targetBtn, "LEFT", -8, 0)
         selTitle:SetJustifyH("LEFT")
@@ -7886,6 +8003,7 @@ do
         f.selTitle = selTitle
 
         local selSub = banner:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        PS.ApplyFont(selSub, "R", 11.5)
         selSub:SetPoint("BOTTOMLEFT", selIcon, "BOTTOMRIGHT", 8, 2)
         selSub:SetPoint("RIGHT", targetBtn, "LEFT", -8, 0)
         selSub:SetJustifyH("LEFT")
@@ -8093,6 +8211,7 @@ do
         f.itemRows = itemRows
 
         local footerTxt = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        PS.ApplyFont(footerTxt, "R", 11)
         footerTxt:SetPoint("BOTTOMLEFT", 16, 16)
         footerTxt:SetText("|cff94a3b8Подсказка: наведите или ЛКМ: осмотр | Shift+ЛКМ: в чат | Ctrl+ЛКМ: примерить | ПКМ: источник|r")
 
@@ -9883,7 +10002,13 @@ function SC:SyncPepeFromGlobal()
     end
 end
 
-function SC:RequestAllStates()
+function SC:RequestAllStates(force)
+    local now = (type(GetTime) == "function" and GetTime()) or 0
+    if not force and SC._lastReqAllAt and (now - SC._lastReqAllAt) < 2.5 then
+        SC:SyncPepeFromGlobal()
+        return false
+    end
+    SC._lastReqAllAt = now
     SendSrv("ACMSG_TALORIAN", "get")
     SendAddonWhisp("ACMSG_PRIMERET", "get")
     SendAddonWhisp("ACMSG_GOLDVAULT", "get")
@@ -9891,6 +10016,7 @@ function SC:RequestAllStates()
     SendAddonWhisp("ACMSG_DUNGEON_LEVEL_INFO_REQUEST", "")
     SendAddonWhisp("ACMSG_AOE_LOOT_TOGGLE", "")
     SC:SyncPepeFromGlobal()
+    return true
 end
 
 function SC:ToggleTalBuffBit(bitIdx, isPal)
@@ -10175,7 +10301,26 @@ function SC:CaptureBuildPreset(idx, customName)
         end
     end
 
-    local specTitle = (type(GetSpecName) == "function" and GetSpecName()) or ""
+    local specTitle = ""
+    local ap = rawget(_G, "AttuneParser")
+    if ap and type(ap.GetPlayerSpecInfo) == "function" then
+        local okSp, spInfo = pcall(ap.GetPlayerSpecInfo, ap)
+        if okSp and type(spInfo) == "table" and spInfo.specName and spInfo.specName ~= "" and spInfo.specName ~= "?" then
+            specTitle = spInfo.specName
+        end
+    end
+    if specTitle == "" and type(GetTalentTabInfo) == "function" then
+        local bestPts, bestNm = -1, ""
+        for tIdx = 1, 3 do
+            local okT, tName, _, tPts = pcall(GetTalentTabInfo, tIdx, false, false, specGroup)
+            tPts = tonumber(tPts) or 0
+            if okT and type(tName) == "string" and tName ~= "" and tPts > bestPts then
+                bestPts = tPts
+                bestNm = tName
+            end
+        end
+        if bestPts > 0 and bestNm ~= "" then specTitle = bestNm end
+    end
     if specTitle == "" then specTitle = "Спек " .. specGroup end
     local preset = {
         name = (customName and customName ~= "") and customName or string.format("#%d %s (%d перк.)", idx, specTitle, #pearkIds),
@@ -10457,6 +10602,7 @@ local function EnsureHUDFrame()
     if PS and PS.StyleBox then PS.StyleBox(hf, 0.72, true) end
 
     hf.title = hf:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    if PS and PS.ApplyFont then PS.ApplyFont(hf.title, "H", 12) end
     hf.title:SetPoint("TOPLEFT", 8, -6)
     hf.title:SetSize(194, 14)
     hf.title:SetJustifyH("LEFT")
@@ -10464,6 +10610,7 @@ local function EnsureHUDFrame()
     hf.title:SetText("|cff38bdf8HUD 3D|r")
 
     hf.dir = hf:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    if PS and PS.ApplyFont then PS.ApplyFont(hf.dir, "R", 11.5) end
     hf.dir:SetPoint("TOPLEFT", 8, -22)
     hf.dir:SetSize(194, 24)
     hf.dir:SetJustifyH("LEFT")
@@ -10474,6 +10621,7 @@ local function EnsureHUDFrame()
     pin:EnableMouse(false)
     if PS and PS.StyleBox then PS.StyleBox(pin, 0.85, true) end
     pin.lbl = pin:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    if PS and PS.ApplyFont then PS.ApplyFont(pin.lbl, "B", 11) end
     pin.lbl:SetPoint("BOTTOM", pin, "TOP", 0, 2)
     pin:Hide()
     hf.pin = pin
@@ -10803,7 +10951,7 @@ function TTP.BuildServerCtrlPanel(parent, mainF)
         c:SetPoint("TOPLEFT", panel, "TOPLEFT", (i - 1) * (colW + gap), -2)
         c:SetBackdrop({ bgFile = "Interface\\Buttons\\WHITE8X8", edgeFile = "Interface\\Buttons\\WHITE8X8", edgeSize = 1 })
         c:SetBackdropColor(0.025, 0.030, 0.042, 0.36)
-        c:SetBackdropBorderColor(0.45, 0.42, 0.34, 0.10)
+        c:SetBackdropBorderColor(0.45, 0.42, 0.34, 0.09)
         cols[i] = c
     end
     local c1, c2, c3 = cols[1], cols[2], cols[3]
@@ -10811,7 +10959,7 @@ function TTP.BuildServerCtrlPanel(parent, mainF)
     local function AddColDiv(c, y)
         local d = c:CreateTexture(nil, "ARTWORK")
         d:SetTexture("Interface\\Buttons\\WHITE8X8")
-        d:SetVertexColor(1, 1, 1, 0.08)
+        d:SetVertexColor(0.68, 0.56, 0.28, 0.14)
         d:SetHeight(1)
         d:SetPoint("TOPLEFT", c, "TOPLEFT", 10, y)
         d:SetPoint("TOPRIGHT", c, "TOPRIGHT", -10, y)
@@ -10824,6 +10972,8 @@ function TTP.BuildServerCtrlPanel(parent, mainF)
     AddColDiv(c3, -208)
 
     local srvEmptyTxt = panel:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    if PS and PS.ApplyFont then PS.ApplyFont(srvEmptyTxt, "R", 12) end
+    if srvEmptyTxt.SetSpacing then srvEmptyTxt:SetSpacing(3) end
     srvEmptyTxt:SetPoint("CENTER", panel, "CENTER", 0, 10)
     srvEmptyTxt:SetText("|cff94a3b8Все блоки вкладки «Спутники и Наборы» скрыты.\nВключить их можно в Настройках или командой /ttp blocks.|r")
     srvEmptyTxt:Hide()
@@ -10878,6 +11028,7 @@ function TTP.BuildServerCtrlPanel(parent, mainF)
 
     -- ==== COLUMN 1: Talorian buffs + Retinue + Gold Vault ====
     local h1 = c1:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    if PS and PS.ApplyFont then PS.ApplyFont(h1, "H", 13.5) end
     h1:SetPoint("TOPLEFT", 10, -8)
     h1:SetText("|cffffd200Баффы помощника|r")
 
@@ -10904,6 +11055,7 @@ function TTP.BuildServerCtrlPanel(parent, mainF)
     end, "Избранный телепорт", "Добавить или убрать текущую выбранную цель из быстрого списка Талориана.")
 
     local retHdr = c1:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    if PS and PS.ApplyFont then PS.ApplyFont(retHdr, "H", 13.5) end
     retHdr:SetPoint("TOPLEFT", 10, -214)
     retHdr:SetText("|cffffd200Дополнительные спутники|r")
 
@@ -10923,10 +11075,12 @@ function TTP.BuildServerCtrlPanel(parent, mainF)
         "Сбросить свиту", "Убирает всех дополнительных спутников в стандартное состояние.")
 
     local gvHdr = c1:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    if PS and PS.ApplyFont then PS.ApplyFont(gvHdr, "H", 13.5) end
     gvHdr:SetPoint("TOPLEFT", 10, -304)
     gvHdr:SetText("|cffffd200Личный сейф золота|r")
 
     local gvBalTxt = c1:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    if PS and PS.ApplyFont then PS.ApplyFont(gvBalTxt, "R", 11.5) end
     gvBalTxt:SetPoint("TOPLEFT", 10, -322)
     gvBalTxt:SetSize(262, 16)
     gvBalTxt:SetJustifyH("LEFT")
@@ -10943,10 +11097,13 @@ function TTP.BuildServerCtrlPanel(parent, mainF)
 
     -- ==== COLUMN 2: Talisman Presets + Dungeon/Loot + Metrics ====
     local h2 = c2:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    if PS and PS.ApplyFont then PS.ApplyFont(h2, "H", 13.5) end
     h2:SetPoint("TOPLEFT", 10, -8)
     h2:SetText("|cffffd200Талисман на голову и бонусы|r")
 
     local pepeInfo = c2:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    if PS and PS.ApplyFont then PS.ApplyFont(pepeInfo, "R", 11.5) end
+    if pepeInfo.SetSpacing then pepeInfo:SetSpacing(2) end
     pepeInfo:SetPoint("TOPLEFT", 10, -26)
     pepeInfo:SetSize(262, 32)
     pepeInfo:SetJustifyH("LEFT")
@@ -10976,6 +11133,7 @@ function TTP.BuildServerCtrlPanel(parent, mainF)
         "Сохранить «Свой #3»", "Запоминает текущие выбранные бонусы Пепе в слот #3.")
 
     local dngHdr = c2:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    if PS and PS.ApplyFont then PS.ApplyFont(dngHdr, "H", 13.5) end
     dngHdr:SetPoint("TOPLEFT", 10, -162)
     dngHdr:SetText("|cffffd200Сложность подземелий и автолут|r")
 
@@ -11029,10 +11187,13 @@ function TTP.BuildServerCtrlPanel(parent, mainF)
         "Автосбор добычи (AoE Loot)", "Включает или выключает автоматический сбор добычи со всех ближайших врагов.")
 
     local mtrHdr = c2:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    if PS and PS.ApplyFont then PS.ApplyFont(mtrHdr, "H", 13.5) end
     mtrHdr:SetPoint("TOPLEFT", 10, -258)
     mtrHdr:SetText("|cffffd200Счетчик урона и прогресс уровня|r")
 
     local mtrTxt = c2:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    if PS and PS.ApplyFont then PS.ApplyFont(mtrTxt, "R", 11.5) end
+    if mtrTxt.SetSpacing then mtrTxt:SetSpacing(3) end
     mtrTxt:SetPoint("TOPLEFT", 10, -278)
     mtrTxt:SetSize(262, 96)
     mtrTxt:SetJustifyH("LEFT")
@@ -11040,6 +11201,7 @@ function TTP.BuildServerCtrlPanel(parent, mainF)
 
     -- ==== COLUMN 3: Build Presets + 3D HUD ====
     local h3 = c3:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    if PS and PS.ApplyFont then PS.ApplyFont(h3, "H", 13.5) end
     h3:SetPoint("TOPLEFT", 10, -8)
     h3:SetText("|cffffd200Пресеты талантов и ковки|r")
 
@@ -11047,6 +11209,8 @@ function TTP.BuildServerCtrlPanel(parent, mainF)
     for idx = 1, 3 do
         local yBase = -30 - (idx - 1) * 58
         local lbl = c3:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        if PS and PS.ApplyFont then PS.ApplyFont(lbl, "R", 11.5) end
+        if lbl.SetSpacing then lbl:SetSpacing(2) end
         lbl.idx = idx
         lbl:SetPoint("TOPLEFT", 10, yBase)
         lbl:SetSize(262, 26)
@@ -11061,6 +11225,7 @@ function TTP.BuildServerCtrlPanel(parent, mainF)
     end
 
     local hudHdr = c3:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    if PS and PS.ApplyFont then PS.ApplyFont(hudHdr, "H", 13.5) end
     hudHdr:SetPoint("TOPLEFT", 10, -214)
     hudHdr:SetText("|cffffd200Указатель цели и подсветка|r")
 
@@ -11082,6 +11247,8 @@ function TTP.BuildServerCtrlPanel(parent, mainF)
         "Убрать метку", "Очищает установленную метку на карте.")
 
     local scStatusTxt = c3:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    if PS and PS.ApplyFont then PS.ApplyFont(scStatusTxt, "R", 11.5) end
+    if scStatusTxt.SetSpacing then scStatusTxt:SetSpacing(2) end
     scStatusTxt:SetPoint("TOPLEFT", 10, -314)
     scStatusTxt:SetSize(262, 62)
     scStatusTxt:SetJustifyH("LEFT")
