@@ -1,5 +1,5 @@
 --[[
-    TalorianTP v4.3.12 (WoW Prime)
+    TalorianTP v4.3.13 (WoW Prime)
     Автоматический телепорт и помощник спутника Талориана.
     Полная поддержка кириллицы UTF-8, навигации по госсип-меню WoW Prime,
     модульной настройки блоков UI, базы предметов TalorianLootDB и интеграции с AttuneParser.
@@ -8,8 +8,9 @@
 TalorianTP = {}
 TalorianTP_DB = TalorianTP_DB or {}
 
-local TALORIAN_VERSION = "4.3.12"
+local TALORIAN_VERSION = "4.3.13"
 TalorianTP.VERSION = TALORIAN_VERSION
+TalorianTP.GITHUB_URL = "https://github.com/Soodoqie/TalorianTP"
 local MAIN_W = 896
 local ADDON_PREFIX = "|cff38bdf8[Talorian]|r "
 local mainUI = nil
@@ -3305,6 +3306,12 @@ do
         crTitle:SetPoint("TOPLEFT", 12, -10)
         crTitle:SetText("|cffffd200О проекте TalorianTP|r |cff38bdf8v" .. TALORIAN_VERSION .. "|r")
 
+        local verStatusFs = creditsBox:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        PS.ApplyFont(verStatusFs, "B", 11)
+        verStatusFs:SetPoint("TOPRIGHT", creditsBox, "TOPRIGHT", -12, -12)
+        verStatusFs:SetJustifyH("RIGHT")
+        verStatusFs:SetText("|cff4ade80Актуально|r")
+
         AddDiv(creditsBox, -27, 12, false)
 
         local crText = creditsBox:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
@@ -3323,12 +3330,12 @@ do
 
         local bugLabel = creditsBox:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
         PS.ApplyFont(bugLabel, "R", 11)
-        bugLabel:SetPoint("TOPLEFT", 12, -120)
-        bugLabel:SetText("Ссылка для копирования (Ctrl+C):")
+        bugLabel:SetPoint("TOPLEFT", 12, -118)
+        bugLabel:SetText("Обратная связь (Ctrl+C):")
 
         local bugEdit = CreateFrame("EditBox", "TalorianBugLinkEditBox", creditsBox)
         bugEdit:SetSize(250, 22)
-        bugEdit:SetPoint("TOPLEFT", 12, -136)
+        bugEdit:SetPoint("TOPLEFT", 12, -134)
         if PS.StyleInput then PS.StyleInput(bugEdit) else PS.StyleBox(bugEdit, 0.65) end
         PS.WireEditBox(bugEdit)
         PS.ApplyFont(bugEdit, "R", 11.5)
@@ -3341,13 +3348,58 @@ do
             if self.HighlightText then self:HighlightText() end
         end)
 
-        CreateSimpleBtn(creditsBox, 268, -136, 144, 22, "Снова показать мастер", "dark", function()
+        CreateSimpleBtn(creditsBox, 268, -134, 144, 22, "Снова показать мастер", "dark", function()
             TalorianTP:ShowOnboardingWizard(true)
         end)
+
+        AddDiv(creditsBox, -164, 12, false)
+
+        local ghLabel = creditsBox:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+        PS.ApplyFont(ghLabel, "R", 11)
+        ghLabel:SetPoint("TOPLEFT", 12, -172)
+        ghLabel:SetText("Ссылка на аддон (GitHub, Ctrl+C):")
+
+        local ghUrl = tostring(TalorianTP.GITHUB_URL or "https://github.com/Soodoqie/TalorianTP")
+        local ghEdit = CreateFrame("EditBox", "TalorianGithubLinkEditBox", creditsBox)
+        ghEdit:SetSize(298, 22)
+        ghEdit:SetPoint("TOPLEFT", 12, -188)
+        if PS.StyleInput then PS.StyleInput(ghEdit) else PS.StyleBox(ghEdit, 0.65) end
+        PS.WireEditBox(ghEdit)
+        PS.ApplyFont(ghEdit, "R", 11.5)
+        if ghEdit.SetTextInsets then ghEdit:SetTextInsets(6, 6, 0, 0) end
+        if ghEdit.SetText then ghEdit:SetText(ghUrl) end
+        ghEdit:SetScript("OnEscapePressed", function(self) if self.ClearFocus then self:ClearFocus() end end)
+        ghEdit:SetScript("OnEditFocusGained", function(self) if self.HighlightText then self:HighlightText() end end)
+        ghEdit:SetScript("OnChar", function(self)
+            if self.SetText then self:SetText(ghUrl) end
+            if self.HighlightText then self:HighlightText() end
+        end)
+
+        local ghOpenBtn = CreateSimpleBtn(creditsBox, 316, -188, 96, 22, "Ссылка", "dark", function()
+            local rem = (type(TalorianTP.GetAvailableUpdateVersion) == "function") and TalorianTP:GetAvailableUpdateVersion() or nil
+            if type(TalorianTP.ShowGithubLinkDialog) == "function" then
+                TalorianTP:ShowGithubLinkDialog(rem)
+            end
+        end, "Открывает отдельное окно с выделенной ссылкой на страницу аддона на GitHub (Ctrl+C).")
+
+        local ghHint = creditsBox:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+        PS.ApplyFont(ghHint, "R", 10.5)
+        ghHint:SetPoint("TOPLEFT", 12, -216)
+        ghHint:SetText("|cff8896a8Проверка версий идет в гильдии и группе (/ttp ver).|r")
 
         function f:UpdateSettingsUI()
             for _, r in ipairs(checkRows) do
                 if r and r.UpdateState then r:UpdateState() end
+            end
+            local remVer = (type(TalorianTP.GetAvailableUpdateVersion) == "function") and TalorianTP:GetAvailableUpdateVersion() or nil
+            if remVer then
+                verStatusFs:SetText("|cfffbbf24Есть v" .. tostring(remVer) .. "!|r")
+                PS.PaintBtn(ghOpenBtn, "green")
+                if ghOpenBtn.label then ghOpenBtn.label:SetText("Обновить") end
+            else
+                verStatusFs:SetText("|cff4ade80Актуально|r")
+                PS.PaintBtn(ghOpenBtn, "dark")
+                if ghOpenBtn.label then ghOpenBtn.label:SetText("Ссылка") end
             end
         end
     end
@@ -3573,6 +3625,8 @@ local function InitTalorianUI()
     f:SetScript("OnHide", function()
         local eb = rawget(_G, "TalorianBugLinkEditBox")
         if eb and eb.ClearFocus then eb:ClearFocus() end
+        local gh = rawget(_G, "TalorianGithubLinkEditBox")
+        if gh and gh.ClearFocus then gh:ClearFocus() end
     end)
 
     PS.ApplyWindow(f)
@@ -4913,6 +4967,8 @@ local function InitTalorianUI()
         if tabId ~= 4 then
             local eb = rawget(_G, "TalorianBugLinkEditBox")
             if eb and eb.ClearFocus then eb:ClearFocus() end
+            local gh = rawget(_G, "TalorianGithubLinkEditBox")
+            if gh and gh.ClearFocus then gh:ClearFocus() end
         end
 
         self:UpdateDiffHighlight()
@@ -11390,10 +11446,399 @@ do
                     DEFAULT_CHAT_FRAME:AddMessage("|cff38bdf8[Talorian]|r Указатель цели: " .. (db.hudEnabled and "ВКЛ" or "ВЫКЛ"))
                 end
                 return
+            elseif norm == "ver" or norm == "version" or norm == "github" or norm == "update" then
+                if type(TalorianTP.CheckForUpdates) == "function" then
+                    TalorianTP:CheckForUpdates(true)
+                end
+                local rem = (type(TalorianTP.GetAvailableUpdateVersion) == "function") and TalorianTP:GetAvailableUpdateVersion() or nil
+                if DEFAULT_CHAT_FRAME then
+                    DEFAULT_CHAT_FRAME:AddMessage(string.format(
+                        "|cff38bdf8[Talorian]|r Версия: |cffffffffv%s|r%s | GitHub: |cff38bdf8%s|r",
+                        tostring(TalorianTP.VERSION),
+                        rem and (" (|cff40ff40доступна v" .. tostring(rem) .. "|r)") or " (актуально)",
+                        tostring(TalorianTP.GITHUB_URL or "https://github.com/Soodoqie/TalorianTP")
+                    ))
+                end
+                if rem and type(TalorianTP.ShowUpdatePrompt) == "function" then
+                    TalorianTP:ShowUpdatePrompt(rem, true)
+                elseif type(TalorianTP.ShowGithubLinkDialog) == "function" then
+                    TalorianTP:ShowGithubLinkDialog(rem)
+                end
+                return
             end
             return origSlash(msg)
         end
     end
 end
 
+end
+
+---------------------------------------------------------------------------
+-- 9. P2P проверка версий (TTP_VER), окно предложения обновить и копируемая ссылка
+---------------------------------------------------------------------------
+do
+    local TTP = TalorianTP
+    local PS = TTP.Skin
+    local VER_PREFIX = "TTP_VER"
+    local ADDON_TITLE = "TalorianTP"
+    local CHANNEL_COOLDOWN = 45
+    local REPLY_COOLDOWN = 10
+
+    local remoteBestVer = nil
+    local remoteBestSender = nil
+    local promptedDay = nil
+    local pendingPrompt = false
+    local lastSentAt = {}
+    local lastReplyAt = {}
+    local promptFrame, linkFrame
+
+    local function RegisterDlgSpecial(name)
+        if not name or type(UISpecialFrames) ~= "table" then return end
+        for i = 1, #UISpecialFrames do
+            if UISpecialFrames[i] == name then return end
+        end
+        table.insert(UISpecialFrames, name)
+    end
+
+    local function MakeDlgBtn(parent, w, h, text, kind)
+        local b = CreateFrame("Button", nil, parent)
+        b:SetSize(w, h)
+        b:RegisterForClicks("LeftButtonUp")
+        PS.StyleBtn(b, kind or "dark")
+        local fs = b:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        PS.ApplyFont(fs, "B", 11.5)
+        fs:SetPoint("CENTER", 0, 0)
+        fs:SetText(text or "")
+        b.label = fs
+        return b
+    end
+
+    local function DeferCall(delay, fn)
+        local t, f = 0, CreateFrame("Frame")
+        f:SetScript("OnUpdate", function(self, el)
+            t = t + (el or 0)
+            if t >= delay then
+                self:SetScript("OnUpdate", nil)
+                self:Hide()
+                pcall(fn)
+            end
+        end)
+        f:Show()
+    end
+
+    local function ParseVersion(v)
+        if type(v) ~= "string" then return nil end
+        local maj, min, pat = v:match("^%s*[vV]?(%d+)%.(%d+)%.?(%d*)%s*$")
+        maj = tonumber(maj)
+        min = tonumber(min)
+        pat = tonumber(pat) or 0
+        if not maj or not min or maj > 99 or min > 999 or pat > 9999 then return nil end
+        return maj, min, pat
+    end
+
+    function TTP:CompareVersions(a, b)
+        local a1, a2, a3 = ParseVersion(a)
+        local b1, b2, b3 = ParseVersion(b)
+        if not a1 or not b1 then return 0 end
+        if a1 ~= b1 then return (a1 > b1) and 1 or -1 end
+        if a2 ~= b2 then return (a2 > b2) and 1 or -1 end
+        if a3 ~= b3 then return (a3 > b3) and 1 or -1 end
+        return 0
+    end
+
+    function TTP:GetUpdateTodayKey()
+        if type(TTP._GetTodayKey) == "function" then
+            return tostring(TTP._GetTodayKey())
+        end
+        if type(date) == "function" then
+            local ok, s = pcall(date, "%Y-%m-%d")
+            if ok and type(s) == "string" and s ~= "" then return s end
+        end
+        if type(time) == "function" then
+            return tostring(math.floor((tonumber(time()) or 0) / 86400))
+        end
+        return "day-0"
+    end
+
+    local function EnsureUpdateDB()
+        TalorianTP_DB = TalorianTP_DB or {}
+        return TalorianTP_DB
+    end
+
+    function TTP:GetAvailableUpdateVersion()
+        if remoteBestVer and TTP:CompareVersions(remoteBestVer, TTP.VERSION) > 0 then
+            return remoteBestVer, remoteBestSender
+        end
+        return nil, nil
+    end
+
+    function TTP:IsUpdateDismissedToday()
+        local db = EnsureUpdateDB()
+        return db.updateDismissDay == TTP:GetUpdateTodayKey()
+    end
+
+    function TTP:ShowGithubLinkDialog(remoteVer)
+        local url = tostring(TTP.GITHUB_URL or "https://github.com/Soodoqie/TalorianTP")
+        if not linkFrame then
+            local f = CreateFrame("Frame", "TalorianLinkDialogFrame", UIParent)
+            f:SetSize(432, 152)
+            f:SetPoint("CENTER", UIParent, "CENTER", 0, -40)
+            f:SetFrameStrata("DIALOG")
+            f:SetToplevel(true)
+            f:EnableMouse(true)
+            f:SetMovable(true)
+            f:RegisterForDrag("LeftButton")
+            f:SetScript("OnDragStart", f.StartMoving)
+            f:SetScript("OnDragStop", f.StopMovingOrSizing)
+            f:SetClampedToScreen(true)
+            PS.ApplyWindow(f)
+            RegisterDlgSpecial("TalorianLinkDialogFrame")
+
+            local cl = CreateFrame("Button", nil, f)
+            cl:SetPoint("TOPRIGHT", f, "TOPRIGHT", -10, -10)
+            PS.StyleClose(cl, 22)
+            cl:SetScript("OnClick", function() f:Hide() end)
+
+            if PS.MakeMedallion then
+                local emb = PS.MakeMedallion(f, 24, "hi_qnav", "Interface\\Icons\\Spell_Arcane_TeleportMoonglade", false)
+                emb:SetPoint("TOPLEFT", f, "TOPLEFT", 12, -10)
+            end
+
+            local title = f:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+            PS.ApplyFont(title, "H", 14)
+            title:SetPoint("TOPLEFT", f, "TOPLEFT", PS.MakeMedallion and 42 or 14, -13)
+            title:SetText("|cffffd200Ссылка на " .. ADDON_TITLE .. " (GitHub)|r")
+
+            f.sub = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+            PS.ApplyFont(f.sub, "R", 11.5)
+            f.sub:SetPoint("TOPLEFT", f, "TOPLEFT", 16, -42)
+            f.sub:SetPoint("TOPRIGHT", f, "TOPRIGHT", -16, -42)
+            f.sub:SetJustifyH("LEFT")
+
+            local eb = CreateFrame("EditBox", "TalorianLinkDialogEditBox", f)
+            eb:SetSize(400, 26)
+            eb:SetPoint("TOPLEFT", f, "TOPLEFT", 16, -72)
+            if PS.StyleInput then PS.StyleInput(eb) else PS.StyleBox(eb, 0.65) end
+            PS.WireEditBox(eb)
+            PS.ApplyFont(eb, "B", 12)
+            if eb.SetTextInsets then eb:SetTextInsets(8, 8, 0, 0) end
+            eb:SetText(url)
+            eb:SetScript("OnEscapePressed", function(self)
+                if self.ClearFocus then self:ClearFocus() end
+                f:Hide()
+            end)
+            eb:SetScript("OnEnterPressed", function(self)
+                if self.HighlightText then self:HighlightText() end
+            end)
+            eb:SetScript("OnEditFocusGained", function(self)
+                if self.HighlightText then self:HighlightText() end
+            end)
+            eb:SetScript("OnChar", function(self)
+                self:SetText(url)
+                if self.HighlightText then self:HighlightText() end
+            end)
+            f.editBox = eb
+
+            local selBtn = MakeDlgBtn(f, 152, 24, "Выделить ссылку", "gold")
+            selBtn:SetPoint("BOTTOMLEFT", f, "BOTTOMLEFT", 16, 14)
+            selBtn:SetScript("OnClick", function()
+                eb:SetText(url)
+                if eb.SetFocus then eb:SetFocus() end
+                if eb.HighlightText then eb:HighlightText() end
+            end)
+
+            local closeBtn = MakeDlgBtn(f, 110, 24, "Закрыть", "dark")
+            closeBtn:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -16, 14)
+            closeBtn:SetScript("OnClick", function() f:Hide() end)
+
+            f:SetScript("OnHide", function()
+                if eb.ClearFocus then eb:ClearFocus() end
+            end)
+            linkFrame = f
+        end
+
+        local rVer = remoteVer or TTP:GetAvailableUpdateVersion()
+        if rVer then
+            linkFrame.sub:SetText(string.format(
+                "Доступна версия |cff4ade80v%s|r (у вас v%s). Нажмите |cffffd200Ctrl+C|r, чтобы скопировать ссылку:",
+                tostring(rVer), tostring(TTP.VERSION)
+            ))
+        else
+            linkFrame.sub:SetText("Нажмите |cffffd200Ctrl+C|r, чтобы скопировать ссылку на страницу аддона на GitHub:")
+        end
+        linkFrame.editBox:SetText(url)
+        linkFrame:Show()
+        if linkFrame.Raise then pcall(linkFrame.Raise, linkFrame) end
+        if linkFrame.editBox.SetFocus then linkFrame.editBox:SetFocus() end
+        if linkFrame.editBox.HighlightText then linkFrame.editBox:HighlightText() end
+        return linkFrame
+    end
+
+    function TTP:ShowUpdatePrompt(remoteVer, force)
+        local rVer = remoteVer or TTP:GetAvailableUpdateVersion()
+        if not rVer or TTP:CompareVersions(rVer, TTP.VERSION) <= 0 then return nil end
+        local today = TTP:GetUpdateTodayKey()
+        if not force then
+            if promptedDay == today or TTP:IsUpdateDismissedToday() then return nil end
+            if InCombatLockdown and InCombatLockdown() then
+                pendingPrompt = true
+                return nil
+            end
+        end
+        promptedDay = today
+        pendingPrompt = false
+
+        if not promptFrame then
+            local f = CreateFrame("Frame", "TalorianUpdatePromptFrame", UIParent)
+            f:SetSize(400, 174)
+            f:SetPoint("CENTER", UIParent, "CENTER", 0, -110)
+            f:SetFrameStrata("DIALOG")
+            f:SetToplevel(true)
+            f:EnableMouse(true)
+            f:SetMovable(true)
+            f:RegisterForDrag("LeftButton")
+            f:SetScript("OnDragStart", f.StartMoving)
+            f:SetScript("OnDragStop", f.StopMovingOrSizing)
+            f:SetClampedToScreen(true)
+            PS.ApplyWindow(f)
+            RegisterDlgSpecial("TalorianUpdatePromptFrame")
+
+            local cl = CreateFrame("Button", nil, f)
+            cl:SetPoint("TOPRIGHT", f, "TOPRIGHT", -10, -10)
+            PS.StyleClose(cl, 22)
+            cl:SetScript("OnClick", function() f:Hide() end)
+
+            if PS.MakeMedallion then
+                local emb = PS.MakeMedallion(f, 24, "hi_qnav", "Interface\\Icons\\Spell_Arcane_TeleportMoonglade", false)
+                emb:SetPoint("TOPLEFT", f, "TOPLEFT", 12, -10)
+            end
+
+            local title = f:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+            PS.ApplyFont(title, "H", 14)
+            title:SetPoint("TOPLEFT", f, "TOPLEFT", PS.MakeMedallion and 42 or 14, -13)
+            title:SetText("|cffffd200Доступно обновление " .. ADDON_TITLE .. "|r")
+
+            f.body = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+            PS.ApplyFont(f.body, "R", 12)
+            if f.body.SetSpacing then f.body:SetSpacing(3) end
+            f.body:SetPoint("TOPLEFT", f, "TOPLEFT", 16, -44)
+            f.body:SetPoint("TOPRIGHT", f, "TOPRIGHT", -16, -44)
+            f.body:SetJustifyH("LEFT")
+
+            local yesBtn = MakeDlgBtn(f, 168, 26, "Да - открыть ссылку", "green")
+            yesBtn:SetPoint("BOTTOMLEFT", f, "BOTTOMLEFT", 16, 16)
+            yesBtn:SetScript("OnClick", function()
+                local v = f._remoteVer
+                f:Hide()
+                TTP:ShowGithubLinkDialog(v)
+            end)
+            f.yesBtn = yesBtn
+
+            local noBtn = MakeDlgBtn(f, 168, 26, "Нет - не сегодня", "dark")
+            noBtn:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -16, 16)
+            noBtn:SetScript("OnClick", function()
+                local db = EnsureUpdateDB()
+                db.updateDismissDay = TTP:GetUpdateTodayKey()
+                f:Hide()
+            end)
+            f.noBtn = noBtn
+
+            promptFrame = f
+        end
+
+        promptFrame._remoteVer = rVer
+        promptFrame.body:SetText(string.format(
+            "Обнаружена более новая версия аддона %s!\nТекущая: |cff94a3b8v%s|r   ->   Новая: |cff4ade80v%s|r\n\nОткрыть окно с копируемой ссылкой на GitHub?",
+            ADDON_TITLE, tostring(TTP.VERSION), tostring(rVer)
+        ))
+        promptFrame:Show()
+        if promptFrame.Raise then pcall(promptFrame.Raise, promptFrame) end
+        return promptFrame
+    end
+
+    local function SendVerOnChannel(ch, kind, force)
+        if type(SendAddonMessage) ~= "function" then return false end
+        local now = GetTime()
+        if not force and lastSentAt[ch] and (now - lastSentAt[ch]) < CHANNEL_COOLDOWN then
+            return false
+        end
+        lastSentAt[ch] = now
+        return pcall(SendAddonMessage, VER_PREFIX, kind .. ":" .. tostring(TTP.VERSION), ch)
+    end
+
+    function TTP:CheckForUpdates(forceBroadcast)
+        local kind = "Q"
+        if type(IsInGuild) == "function" and IsInGuild() then
+            SendVerOnChannel("GUILD", kind, forceBroadcast)
+        end
+        local inBG = (type(UnitInBattleground) == "function" and UnitInBattleground("player") ~= nil)
+        local nRaid = (type(GetNumRaidMembers) == "function" and GetNumRaidMembers()) or 0
+        local nParty = (type(GetNumPartyMembers) == "function" and GetNumPartyMembers()) or 0
+        if inBG then
+            SendVerOnChannel("BATTLEGROUND", kind, forceBroadcast)
+        elseif nRaid > 0 then
+            SendVerOnChannel("RAID", kind, forceBroadcast)
+        elseif nParty > 0 then
+            SendVerOnChannel("PARTY", kind, forceBroadcast)
+        end
+    end
+
+    local function OnVersionAddonMessage(prefix, msg, dist, sender)
+        if prefix ~= VER_PREFIX or type(msg) ~= "string" then return end
+        local me = type(UnitName) == "function" and UnitName("player") or nil
+        if me and sender then
+            local baseSender = tostring(sender):match("^([^%-]+)") or tostring(sender)
+            if baseSender == me then return end
+        end
+        local kind, ver = msg:match("^([VQ]):([%d%.]+)$")
+        if not kind or not ver then return end
+        local cmp = TTP:CompareVersions(ver, TTP.VERSION)
+        if cmp > 0 then
+            if not remoteBestVer or TTP:CompareVersions(ver, remoteBestVer) > 0 then
+                remoteBestVer = ver
+                remoteBestSender = sender
+                local db = EnsureUpdateDB()
+                db.lastSeenRemoteVer = ver
+            end
+            local mf = rawget(_G, "TalorianMainFrame")
+            if mf and mf:IsShown() and type(mf.UpdateSettingsUI) == "function" then
+                pcall(mf.UpdateSettingsUI, mf)
+            end
+            if promptedDay ~= TTP:GetUpdateTodayKey() and not TTP:IsUpdateDismissedToday() then
+                if InCombatLockdown and InCombatLockdown() then
+                    pendingPrompt = true
+                else
+                    TTP:ShowUpdatePrompt(remoteBestVer, false)
+                end
+            end
+        elseif kind == "Q" and cmp < 0 and dist and dist ~= "" and dist ~= "WHISPER" then
+            local now = GetTime()
+            if not lastReplyAt[dist] or (now - lastReplyAt[dist]) >= REPLY_COOLDOWN then
+                lastReplyAt[dist] = now
+                if type(SendAddonMessage) == "function" then
+                    pcall(SendAddonMessage, VER_PREFIX, "V:" .. tostring(TTP.VERSION), dist)
+                end
+            end
+        end
+    end
+
+    local verEv = CreateFrame("Frame")
+    verEv:RegisterEvent("CHAT_MSG_ADDON")
+    verEv:RegisterEvent("PLAYER_ENTERING_WORLD")
+    verEv:RegisterEvent("PARTY_MEMBERS_CHANGED")
+    verEv:RegisterEvent("RAID_ROSTER_UPDATE")
+    verEv:RegisterEvent("PLAYER_REGEN_ENABLED")
+    verEv:SetScript("OnEvent", function(_, event, a1, a2, a3, a4)
+        if event == "CHAT_MSG_ADDON" then
+            OnVersionAddonMessage(a1, a2, a3, a4)
+        elseif event == "PLAYER_ENTERING_WORLD" then
+            DeferCall(4.5, function() TTP:CheckForUpdates(false) end)
+        elseif event == "PARTY_MEMBERS_CHANGED" or event == "RAID_ROSTER_UPDATE" then
+            DeferCall(2.0, function() TTP:CheckForUpdates(false) end)
+        elseif event == "PLAYER_REGEN_ENABLED" then
+            if pendingPrompt and remoteBestVer and promptedDay ~= TTP:GetUpdateTodayKey() and not TTP:IsUpdateDismissedToday() then
+                TTP:ShowUpdatePrompt(remoteBestVer, false)
+            end
+        end
+    end)
 end
