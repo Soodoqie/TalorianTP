@@ -1,5 +1,5 @@
 --[[
-    TalorianTP v4.3.11 (WoW Prime)
+    TalorianTP v4.3.12 (WoW Prime)
     Автоматический телепорт и помощник спутника Талориана.
     Полная поддержка кириллицы UTF-8, навигации по госсип-меню WoW Prime,
     модульной настройки блоков UI, базы предметов TalorianLootDB и интеграции с AttuneParser.
@@ -8,7 +8,7 @@
 TalorianTP = {}
 TalorianTP_DB = TalorianTP_DB or {}
 
-local TALORIAN_VERSION = "4.3.11"
+local TALORIAN_VERSION = "4.3.12"
 TalorianTP.VERSION = TALORIAN_VERSION
 local MAIN_W = 896
 local ADDON_PREFIX = "|cff38bdf8[Talorian]|r "
@@ -1591,17 +1591,17 @@ local function ShowDestTooltip(btn)
     local kindLabel = data.subText or data.exp or ""
     if data.isRaid then
         if za and za.isSingleDiff then
-            kindLabel = expCol .. " |cff475569·|r Рейд |cff64748b(единый режим)|r"
+            kindLabel = expCol .. " |cff475569-|r Рейд |cff64748b(единый режим)|r"
         elseif za and (za.maxDiffs or 1) == 2 then
-            kindLabel = expCol .. " |cff475569·|r Рейд (|cff7dd3fc10 / 25 об|r)"
+            kindLabel = expCol .. " |cff475569-|r Рейд (|cff7dd3fc10 / 25 об|r)"
         elseif data.attune then
-            kindLabel = expCol .. " |cff475569·|r Рейд (|cff7dd3fc10/25 об|r |cff64748b/|r |cfffbbf24гер|r)"
+            kindLabel = expCol .. " |cff475569-|r Рейд (|cff7dd3fc10/25 об|r |cff64748b/|r |cfffbbf24гер|r)"
         end
     elseif data.attune then
         if za and za.isSingleDiff then
-            kindLabel = expCol .. " |cff475569·|r Подземелье |cff64748b(единый режим)|r"
+            kindLabel = expCol .. " |cff475569-|r Подземелье |cff64748b(единый режим)|r"
         else
-            kindLabel = expCol .. " |cff475569·|r Подземелье (|cff7dd3fcОб|r |cff64748b/|r |cfffbbf24Гер|r)"
+            kindLabel = expCol .. " |cff475569-|r Подземелье (|cff7dd3fcОб|r |cff64748b/|r |cfffbbf24Гер|r)"
         end
     end
     GameTooltip:AddLine(kindLabel, 0.78, 0.85, 0.94)
@@ -1651,8 +1651,8 @@ local function ShowDestTooltip(btn)
             GameTooltip:AddLine("В этом рейде нет выбранной сложности (" .. (diffLabels[curDiff] or "") .. ").", 0.75, 0.45, 0.45)
         elseif (za.totalPool or 0) > 0 then
             local secTitle = (not za.isSingleDiff and diffLabels[curDiff])
-                and ("Добыча · " .. diffLabels[curDiff])
-                or  "Добыча · единый режим"
+                and ("Добыча (" .. diffLabels[curDiff] .. ")")
+                or  "Добыча (единый режим)"
             GameTooltip:AddLine(secTitle, 0.78, 0.85, 0.94)
 
             if (za.newCount or 0) > 0 then
@@ -1679,7 +1679,7 @@ local function ShowDestTooltip(btn)
                 if (fb[1] or 0) > 0 then table.insert(tParts, "|cffc084fcЭпик " .. fb[1] .. "|r") end
                 if (fb[2] or 0) > 0 then table.insert(tParts, "|cfffbbf24Лег. " .. fb[2] .. "|r") end
                 if #tParts > 0 then
-                    GameTooltip:AddDoubleLine("  Тиры ковки", table.concat(tParts, "  |cff475569·|r  "), 0.65, 0.70, 0.78, 1, 1, 1)
+                    GameTooltip:AddDoubleLine("  Тиры ковки", table.concat(tParts, ", "), 0.65, 0.70, 0.78, 1, 1, 1)
                 end
             else
                 GameTooltip:AddDoubleLine("  До Титана 90%", "|cff4ade80Все докачано|r", 0.82, 0.86, 0.92, 1, 1, 1)
@@ -1688,7 +1688,7 @@ local function ShowDestTooltip(btn)
             if (za.randomSuffixNew or 0) + (za.randomSuffixForge or 0) > 0 then
                 GameTooltip:AddDoubleLine(
                     "  С суффиксом",
-                    string.format("|cffcbd5e1новых %d · ковка %d|r", za.randomSuffixNew or 0, za.randomSuffixForge or 0),
+                    string.format("|cffcbd5e1новых %d, ковка %d|r", za.randomSuffixNew or 0, za.randomSuffixForge or 0),
                     0.72, 0.76, 0.82, 1, 1, 1
                 )
             end
@@ -1760,7 +1760,7 @@ local function ShowDestTooltip(btn)
 
     GameTooltip:AddLine(" ")
     local k = TalorianTP_DB and TalorianTP_DB.interactKey or "ъ"
-    GameTooltip:AddLine("|cff64748bЛКМ: выбрать / ТП  ·  Бинд [" .. k .. "]  " .. ICON_DIAMOND .. "  ·  Shift+ЛКМ: Атлас|r", 1, 1, 1)
+    GameTooltip:AddLine("|cff64748bЛКМ: выбрать / ТП  |  Бинд [" .. k .. "]  " .. ICON_DIAMOND .. "  |  Shift+ЛКМ: Атлас|r", 1, 1, 1)
     GameTooltip:Show()
 end
 
@@ -8151,7 +8151,7 @@ do
                         zoneId = self.zoneDest and self.zoneDest.attune or nil,
                         diffMask = it.diffMask,
                         extraLine = ex,
-                        hint = "|cff64748bЛКМ: осмотр  ·  Shift+ЛКМ: в чат  ·  Ctrl+ЛКМ: примерить  ·  ПКМ: источник|r",
+                        hint = "|cff64748bЛКМ: осмотр  |  Shift+ЛКМ: в чат  |  Ctrl+ЛКМ: примерить  |  ПКМ: источник|r",
                     })
                 elseif it.link then
                     GameTooltip:ClearLines()
