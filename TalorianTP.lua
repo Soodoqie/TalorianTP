@@ -1,5 +1,5 @@
 --[[
-    TalorianTP v4.3.14 (WoW Prime)
+    TalorianTP v4.3.15 (WoW Prime)
     Автоматический телепорт и помощник спутника Талориана.
     Полная поддержка кириллицы UTF-8, навигации по госсип-меню WoW Prime,
     модульной настройки блоков UI, базы предметов TalorianLootDB и интеграции с AttuneParser.
@@ -8,7 +8,7 @@
 TalorianTP = {}
 TalorianTP_DB = TalorianTP_DB or {}
 
-local TALORIAN_VERSION = "4.3.14"
+local TALORIAN_VERSION = "4.3.15"
 TalorianTP.VERSION = TALORIAN_VERSION
 TalorianTP.GITHUB_URL = "https://github.com/Soodoqie/TalorianTP"
 local MAIN_W = 896
@@ -235,6 +235,17 @@ local ALLIANCE_RACES = {
 }
 
 local function GetPlayerFactionGroup()
+    if type(UnitFactionGroup) == "function" then
+        local engFac, locFac = UnitFactionGroup("player")
+        if engFac == "Horde" or engFac == "Alliance" then
+            return engFac
+        end
+        if locFac and locFac ~= "" then
+            local lf = TalorianTP_Norm(locFac)
+            if lf:find("орд") then return "Horde" end
+            if lf:find("альянс") then return "Alliance" end
+        end
+    end
     if type(UnitRace) == "function" then
         local locRace, engRace = UnitRace("player")
         if engRace and engRace ~= "" then
@@ -250,17 +261,6 @@ local function GetPlayerFactionGroup()
             if ALLIANCE_RACES[lr] or lr:find("человек") or lr:find("дворф") or lr:find("гном") or lr:find("ночн") or lr:find("дрене") then
                 return "Alliance"
             end
-        end
-    end
-    if type(UnitFactionGroup) == "function" then
-        local engFac, locFac = UnitFactionGroup("player")
-        if engFac == "Horde" or engFac == "Alliance" then
-            return engFac
-        end
-        if locFac and locFac ~= "" then
-            local lf = TalorianTP_Norm(locFac)
-            if lf:find("орд") then return "Horde" end
-            if lf:find("альянс") then return "Alliance" end
         end
     end
     return "Both"
@@ -517,7 +517,10 @@ local function RefreshRaidLocks()
             local dNum = tonumber(difficulty) or 0
             local mp = tonumber(maxPlayers) or 0
             if isRaid or mp >= 10 then
-                if mp == 10 or (mp == 0 and (dNum == 1 or dNum == 3)) then
+                -- Trial of the Crusader has 4 separate lockouts (10N/25N/10H/25H) in 3.3.5a; ICC/RS/Ulduar share 10N+10H and 25N+25H.
+                if nNorm:find("испытание крестоносца", 1, true) and dNum >= 1 and dNum <= 4 then
+                    dMap[dNum] = true
+                elseif mp == 10 or (mp == 0 and (dNum == 1 or dNum == 3)) then
                     dMap[1] = true
                     dMap[3] = true
                 elseif mp == 25 or (mp == 0 and (dNum == 2 or dNum == 4)) then
@@ -538,7 +541,7 @@ local function RefreshRaidLocks()
 end
 TalorianTP.RefreshRaidLocks = RefreshRaidLocks
 
-local function IsInstanceLocked(destName, diffId, isRaid, exp)
+local function IsInstanceLocked(destName, diffId, isRaid, exp, aliases)
     if not destName then return false end
     local dNorm = TalorianTP_Norm(destName)
     local byDiff = TalorianTP._lockedByDiff or {}
@@ -550,12 +553,23 @@ local function IsInstanceLocked(destName, diffId, isRaid, exp)
         if dMap.any then return true end
         return dMap[diffId] == true
     end
-    if lockedInstances[dNorm] and MatchesDiff(dNorm) then return true end
-    for lockName, _ in pairs(lockedInstances) do
-        local mismatch = (dNorm == "стратхольм" and lockName:find("очищен", 1, true))
-            or (lockName == "стратхольм" and dNorm:find("очищен", 1, true))
-        if not mismatch and (lockName:find(dNorm, 1, true) or dNorm:find(lockName, 1, true)) and MatchesDiff(lockName) then
-            return true
+    local function MatchesName(cand)
+        if not cand or cand == "" then return false end
+        if lockedInstances[cand] and MatchesDiff(cand) then return true end
+        for lockName, _ in pairs(lockedInstances) do
+            local mismatch = (cand == "стратхольм" and lockName:find("очищен", 1, true))
+                or (lockName == "стратхольм" and cand:find("очищен", 1, true))
+            if not mismatch and #cand >= 4 and (lockName:find(cand, 1, true) or cand:find(lockName, 1, true)) and MatchesDiff(lockName) then
+                return true
+            end
+        end
+        return false
+    end
+    if MatchesName(dNorm) then return true end
+    if type(aliases) == "table" then
+        for _, al in ipairs(aliases) do
+            local aNorm = TalorianTP_Norm(al)
+            if #aNorm >= 5 and MatchesName(aNorm) then return true end
         end
     end
     return false
@@ -605,22 +619,182 @@ local function GetUnitScanTip()
     return unitScanTip
 end
 
-local function IsTalorianSummoned()
+TalorianTP._comp = TalorianTP._comp or {
+    zoneGraceUntil = 0,
+    combatDeferUntil = 0,
+    errorBackoffUntil = 0,
+    lastAnyCallAt = 0,
+    lastKlSummonAt = 0,
+    retReqPendingAt = 0,
+    retLastReqAt = 0,
+    lastCalledSpell = nil,
+    lastCalledAt = 0,
+}
+
+function TalorianTP.GetRetinueLiveState()
+    local sc = TalorianTP.serverCtrl
+    local ret = sc and sc.ret
+    if type(ret) == "table" and ret.loaded then
+        local near = ret.near or {}
+        return true, near[2] == true, near[3] == true, ret.knownTal, ret.knownKl, ret.resummon ~= false
+    end
+    local pui = rawget(_G, "PrimeRetinueUI")
+    if type(pui) == "table" and type(pui.State) == "function" then
+        local ok, ps = pcall(pui.State)
+        if ok and type(ps) == "table" and ps.got then
+            local near = ps.near or {}
+            local known = ps.known or {}
+            return true, near[2] == true, near[3] == true, known[2], known[3], ps.resummon ~= false
+        end
+    end
+    return false, nil, nil, nil, nil, nil
+end
+
+function TalorianTP.ScheduleRetinueSync(delaySec)
+    local now = (type(GetTime) == "function" and GetTime()) or 0
+    local targetAt = now + (tonumber(delaySec) or 0.55)
+    local comp = TalorianTP._comp
+    if (comp.retReqPendingAt or 0) <= 0 or targetAt < comp.retReqPendingAt then
+        comp.retReqPendingAt = targetAt
+    end
+end
+
+function TalorianTP.FindCritterCompanion(targetSpellId, nameNeedle, normNeedle)
     local num = (type(GetNumCompanions) == "function" and GetNumCompanions("CRITTER")) or 0
-    local foundInList = false
-    local customName = nil
-    for i = 1, num do
-        local _, name, spellId, _, isCurrent = GetCompanionInfo("CRITTER", i)
-        if spellId == 91200 or (name and (name:find("Талориан", 1, true) or (TalorianTP_Norm and TalorianTP_Norm(name):find("талориан")))) then
-            foundInList = true
-            if name and name ~= "" then customName = name end
-            -- В 3.3.5a isCurrent возвращает 1 или true если спутник активен
-            if isCurrent == 1 or isCurrent == true then
-                return true, true, i, customName
+    if num <= 0 or type(GetCompanionInfo) ~= "function" then
+        return nil, nil, false, nil
+    end
+    local now = (type(GetTime) == "function" and GetTime()) or 0
+    local comp = TalorianTP._comp
+    local cache = comp and comp.critterCache
+    local cKey = targetSpellId or nameNeedle or ""
+    if cache and cache.num == num and cache[cKey] ~= nil then
+        local cVal = cache[cKey]
+        if type(cVal) == "table" and cVal.neg then
+            if now < (cVal.exp or 0) then
+                return nil, nil, false, nil
+            end
+            cache[cKey] = nil
+        elseif type(cVal) == "number" then
+            local _, name, spellId, _, isCurrent = GetCompanionInfo("CRITTER", cVal)
+            if spellId == targetSpellId or (name and (
+                (nameNeedle and name:find(nameNeedle, 1, true))
+                or (normNeedle and TalorianTP_Norm and TalorianTP_Norm(name):find(normNeedle, 1, true))
+            )) then
+                return cVal, name, (isCurrent == 1 or isCurrent == true), spellId
             end
         end
     end
-    return false, foundInList, nil, customName
+    local hadUnloaded = false
+    for i = 1, num do
+        local _, name, spellId, _, isCurrent = GetCompanionInfo("CRITTER", i)
+        if not name and not spellId then
+            hadUnloaded = true
+        elseif spellId == targetSpellId or (name and (
+            (nameNeedle and name:find(nameNeedle, 1, true))
+            or (normNeedle and TalorianTP_Norm and TalorianTP_Norm(name):find(normNeedle, 1, true))
+        )) then
+            if comp then
+                if not comp.critterCache or comp.critterCache.num ~= num then
+                    comp.critterCache = { num = num }
+                end
+                comp.critterCache[cKey] = i
+            end
+            return i, name, (isCurrent == 1 or isCurrent == true), spellId
+        end
+    end
+    if comp and not hadUnloaded then
+        if not comp.critterCache or comp.critterCache.num ~= num then
+            comp.critterCache = { num = num }
+        end
+        comp.critterCache[cKey] = { neg = true, exp = now + 5.0 }
+    end
+    return nil, nil, false, nil
+end
+
+function TalorianTP.IsCompanionReadyToCall(idx, spellId)
+    if type(InCombatLockdown) == "function" and InCombatLockdown() then return false end
+    if type(UnitAffectingCombat) == "function" and UnitAffectingCombat("player") then return false end
+    if type(IsMounted) == "function" and IsMounted() then return false end
+    if type(IsFlying) == "function" and IsFlying() then return false end
+    if type(IsStealthed) == "function" and IsStealthed() then return false end
+    if type(UnitInVehicle) == "function" and UnitInVehicle("player") then return false end
+    if type(UnitUsingVehicle) == "function" and UnitUsingVehicle("player") then return false end
+    if type(UnitOnTaxi) == "function" and UnitOnTaxi("player") then return false end
+    if type(UnitIsDeadOrGhost) == "function" and UnitIsDeadOrGhost("player") then return false end
+    if type(UnitCastingInfo) == "function" and UnitCastingInfo("player") then return false end
+    if type(UnitChannelInfo) == "function" and UnitChannelInfo("player") then return false end
+    if type(SpellIsTargeting) == "function" and SpellIsTargeting() then return false end
+    if type(IsInInstance) == "function" then
+        local inInst, instType = IsInInstance()
+        if inInst and (instType == "arena" or instType == "pvp") then return false end
+    end
+    local now = (type(GetTime) == "function" and GetTime()) or 0
+    if idx and type(GetCompanionCooldown) == "function" then
+        local ok, s, d = pcall(GetCompanionCooldown, "CRITTER", idx)
+        if ok and s and d and s > 0 and d > 0 and (s + d - now) > 0.05 then
+            return false
+        end
+    end
+    if type(GetSpellCooldown) == "function" then
+        if spellId then
+            local ok, s, d = pcall(GetSpellCooldown, spellId)
+            if ok and s and d and s > 0 and d > 0 and (s + d - now) > 0.05 then
+                return false
+            end
+        end
+        local gok, gs, gd = pcall(GetSpellCooldown, 61304)
+        if gok and gs and gd and gs > 0 and gd > 0 and (gs + gd - now) > 0.05 then
+            return false
+        end
+    end
+    return true
+end
+
+local function IsTalorianSummoned()
+    local idx, customName, isCur = TalorianTP.FindCritterCompanion(91200, "Талориан", "талориан")
+    local foundInList = (idx ~= nil)
+    local retLoaded, nearTal, _, knownTal = TalorianTP.GetRetinueLiveState()
+    if retLoaded then
+        if nearTal then
+            return true, foundInList or (knownTal == true), idx, customName
+        end
+        if knownTal == false and not foundInList then
+            return false, false, nil, nil
+        end
+        return false, foundInList, idx, customName
+    end
+    if foundInList and isCur then
+        return true, true, idx, customName
+    end
+    return false, foundInList, idx, customName
+end
+TalorianTP.IsTalorianSummoned = IsTalorianSummoned
+
+function TalorianTP.IsKladboshaSummoned()
+    local idx, customName, isCur = TalorianTP.FindCritterCompanion(92026, "Кладбош", "кладбош")
+    local foundInList = (idx ~= nil)
+    local retLoaded, _, nearKl, _, knownKl = TalorianTP.GetRetinueLiveState()
+    if retLoaded then
+        if nearKl then
+            return true, foundInList or (knownKl == true), idx, customName
+        end
+        if knownKl == false and not foundInList then
+            return false, false, nil, nil
+        end
+        return false, foundInList, idx, customName
+    end
+    local pl = rawget(_G, "PRIME_PetLoot")
+    if type(pl) == "table" and type(pl.S) == "table" and pl.S.got and (pl.S.proto or 0) >= 4 then
+        local fl = tonumber(pl.S.flags) or 0
+        if (math.floor(fl / 8) % 2) == 1 then
+            return true, true, idx, customName
+        end
+    end
+    if foundInList and isCur then
+        return true, true, idx, customName
+    end
+    return false, foundInList, idx, customName
 end
 
 local function Utf8LenAndGenitiveStem(s)
@@ -641,6 +815,7 @@ end
 local function IsUnitPlayersTalorian(unit)
     if not (TalorianTP_DB and TalorianTP_DB.enabled) then return false end
     if type(UnitExists) ~= "function" or not UnitExists(unit) then return false end
+    if type(UnitIsPlayer) == "function" and UnitIsPlayer(unit) then return false end
     local name = (type(UnitName) == "function") and UnitName(unit) or nil
     local g = (type(UnitGUID) == "function") and UnitGUID(unit) or nil
     local isTalEntry = (type(g) == "string" and #g >= 12 and tonumber(g:sub(7, 12), 16) == 500031) or false
@@ -677,13 +852,27 @@ local function IsUnitPlayersTalorian(unit)
                         local exactMatch = (pNorm ~= "" and lPad:find(" " .. pNorm .. " ", 1, true) ~= nil)
                             or lText:find("^" .. playerName:gsub("([^%w])", "%%%1") .. "$")
                         local stemMatch = false
-                        if not exactMatch and pStem and pChars >= 4 then
-                            local escStem = pStem:gsub("([^%w])", "%%%1")
-                            local tok = lPad:match(" (" .. escStem .. "%S*) ")
-                            if tok then
-                                local tail = tok:sub(#pStem + 1)
-                                if tok == pNorm or tail == "а" or tail == "я" or tail == "и" or tail == "ы" or tail == "у" or tail == "ю" or tail == "е" or tail == "s" then
+                        if not exactMatch and pNorm ~= "" and pChars >= 2 then
+                            for tok in lNorm:gmatch("%S+") do
+                                if tok == pNorm then
                                     stemMatch = true
+                                    break
+                                end
+                                -- Masculine consonant-ending genitive / possessive ("Артас" -> "Артаса", "Bob" -> "Bobs")
+                                if #tok > #pNorm and tok:sub(1, #pNorm) == pNorm then
+                                    local tail = tok:sub(#pNorm + 1)
+                                    if tail == "а" or tail == "я" or tail == "и" or tail == "ы" or tail == "у" or tail == "ю" or tail == "е" or tail == "s" then
+                                        stemMatch = true
+                                        break
+                                    end
+                                end
+                                -- Vowel/soft-sign ending replacement ("Джайна" -> "Джайны", "Игорь" -> "Игоря")
+                                if pStem and pChars >= 4 and #tok >= #pStem and tok:sub(1, #pStem) == pStem then
+                                    local tail = tok:sub(#pStem + 1)
+                                    if tail == "а" or tail == "я" or tail == "и" or tail == "ы" or tail == "у" or tail == "ю" or tail == "е" or tail == "s" then
+                                        stemMatch = true
+                                        break
+                                    end
                                 end
                             end
                         end
@@ -710,7 +899,7 @@ local function IsUnitPlayersTalorian(unit)
     -- 2. Резервная проверка: если в тултипе нет строки владельца, проверяем активен ли спутник (с окном 3с после призыва)
     local isSummoned, foundInList = IsTalorianSummoned()
     local now = (type(GetTime) == "function" and GetTime()) or 0
-    if foundInList and not isSummoned and not (lastSummonTime > 0 and now > 0 and (now - lastSummonTime) < 3.0) then
+    if (not foundInList) or ((not isSummoned) and not (lastSummonTime > 0 and now > 0 and (now - lastSummonTime) < 3.0)) then
         return false
     end
 
@@ -740,13 +929,15 @@ local function CanSetRaidMarks()
     return true
 end
 
-local function CheckAndMarkTalorian(allowNotice)
+TalorianTP._markUnits = { "target", "mouseover", "focus", "npc", "pet", "targettarget", "focustarget" }
+
+local function CheckAndMarkTalorian(allowNotice, onlyUnit)
     if not (TalorianTP_DB and TalorianTP_DB.enabled) then return false end
 
     local markedAny = false
     if TalorianTP_DB.autoMarkDiamond ~= false and CanSetRaidMarks() then
-        local unitsToCheck = { "target", "mouseover", "focus", "npc", "pet", "targettarget", "focustarget" }
-        for _, u in ipairs(unitsToCheck) do
+        local units = onlyUnit and { onlyUnit } or TalorianTP._markUnits
+        for _, u in ipairs(units) do
             if IsUnitPlayersTalorian(u) then
                 if type(GetRaidTargetIndex) == "function" and type(SetRaidTarget) == "function" then
                     if GetRaidTargetIndex(u) ~= 3 then
@@ -758,7 +949,7 @@ local function CheckAndMarkTalorian(allowNotice)
         end
     end
 
-    if IsTalorianTargetValid() then
+    if (not onlyUnit or onlyUnit == "target") and IsTalorianTargetValid() then
         if allowNotice and not targetConfirmedNotified then
             targetConfirmedNotified = true
             ShowTalorianNotice(BuildActionNoticeText())
@@ -768,53 +959,121 @@ local function CheckAndMarkTalorian(allowNotice)
     return markedAny
 end
 
-local function SummonTalorianIfNeeded()
+local function SummonTalorianIfNeeded(isAuto)
     if not (TalorianTP_DB and TalorianTP_DB.enabled) then return false end
-    if InCombatLockdown() then return false end
-
-    -- Проверка на транспорте, такси, стелсе, касте/потоке, арене/БГ и в виде духа
-    if type(IsMounted) == "function" and IsMounted() then return false end
-    if type(IsStealthed) == "function" and IsStealthed() then return false end
-    if type(UnitInVehicle) == "function" and UnitInVehicle("player") then return false end
-    if type(UnitUsingVehicle) == "function" and UnitUsingVehicle("player") then return false end
-    if type(UnitOnTaxi) == "function" and UnitOnTaxi("player") then return false end
-    if type(UnitIsDeadOrGhost) == "function" and UnitIsDeadOrGhost("player") then return false end
-    if type(UnitCastingInfo) == "function" and UnitCastingInfo("player") then return false end
-    if type(UnitChannelInfo) == "function" and UnitChannelInfo("player") then return false end
-    if type(IsInInstance) == "function" then
-        local inInst, instType = IsInInstance()
-        if inInst and (instType == "arena" or instType == "pvp") then return false end
-    end
-
-    local isSummoned = IsTalorianSummoned()
+    local isSummoned, foundInList, talIdx = IsTalorianSummoned()
     if isSummoned then
         CheckAndMarkTalorian(false)
         return true
     end
-
-    if not select(2, IsTalorianSummoned()) then
+    if not foundInList or not talIdx then
         targetPollTimer = 0
         return false
     end
-    local now = (type(GetTime) == "function" and GetTime()) or 0
-    if now > 0 and (now - lastSummonTime) < 1.2 then return false end
 
-    local num = (type(GetNumCompanions) == "function" and GetNumCompanions("CRITTER")) or 0
-    for i = 1, num do
-        local _, name, spellId, _, isCurrent = GetCompanionInfo("CRITTER", i)
-        if spellId == 91200 or (name and (name:find("Талориан", 1, true) or (TalorianTP_Norm and TalorianTP_Norm(name):find("талориан")))) then
-            local isActive = (isCurrent == 1 or isCurrent == true)
-            if not isActive then
-                lastSummonTime = now
-                pcall(CallCompanion, "CRITTER", i)
-                -- Запускаем активный поллинг разметки после призыва
-                targetPollTimer = 4.0
-                targetPollElapsed = 0
-            end
-            return true
-        end
+    local now = (type(GetTime) == "function" and GetTime()) or 0
+    local comp = TalorianTP._comp
+    if isAuto then
+        if comp.manualDismissed and comp.manualDismissed[2] then return false end
+        if now > 0 and now < (comp.zoneGraceUntil or 0) then return false end
+        if now > 0 and now < (comp.combatDeferUntil or 0) then return false end
+        if now > 0 and now < (comp.errorBackoffUntil or 0) then return false end
+        local retLoaded, _, _, _, _, resummon = TalorianTP.GetRetinueLiveState()
+        if retLoaded and resummon == false then return false end
+        if now > 0 and (now - (lastSummonTime or 0)) < 6.0 then return false end
+        if now > 0 and (now - (comp.lastAnyCallAt or 0)) < 2.0 then return false end
+    else
+        if comp.manualDismissed then comp.manualDismissed[2] = nil end
+        if now > 0 and (now - (lastSummonTime or 0)) < 1.2 then return false end
     end
-    return false
+
+    if not TalorianTP.IsCompanionReadyToCall(talIdx, 91200) then
+        return false
+    end
+
+    lastSummonTime = now
+    comp.lastAnyCallAt = now
+    comp.lastCalledAt = now
+    comp.lastCalledSpell = 91200
+    pcall(CallCompanion, "CRITTER", talIdx)
+    TalorianTP.ScheduleRetinueSync(0.75)
+    -- Запускаем поллинг разметки после призыва (только разметка, без повторных CallCompanion)
+    targetPollTimer = 4.0
+    targetPollElapsed = 0
+    return true
+end
+
+function TalorianTP.SummonKladboshaIfNeeded(isAuto)
+    if not (TalorianTP_DB and TalorianTP_DB.enabled) then return false end
+    local isSummoned, foundInList, klIdx = TalorianTP.IsKladboshaSummoned()
+    if isSummoned then
+        return true
+    end
+    if not foundInList or not klIdx then
+        return false
+    end
+
+    local now = (type(GetTime) == "function" and GetTime()) or 0
+    local comp = TalorianTP._comp
+    if isAuto then
+        if comp.manualDismissed and comp.manualDismissed[3] then return false end
+        if TalorianTP_DB.autoSummonKladbosha == false then return false end
+        local retLoaded, _, nearKl, _, knownKl, resummon = TalorianTP.GetRetinueLiveState()
+        -- Кладбоша (92026) работает как переключатель: в авторежиме призываем только при подтверждённом ASMSG_PRIMERET (nearKl == false)
+        if not retLoaded or not resummon or knownKl == false or nearKl then
+            return false
+        end
+        if now > 0 and now < (comp.zoneGraceUntil or 0) then return false end
+        if now > 0 and now < (comp.combatDeferUntil or 0) then return false end
+        if now > 0 and now < (comp.errorBackoffUntil or 0) then return false end
+        if now > 0 and (now - (comp.lastKlSummonAt or 0)) < 6.0 then return false end
+        if now > 0 and (now - (comp.lastAnyCallAt or 0)) < 2.0 then return false end
+    else
+        if comp.manualDismissed then comp.manualDismissed[3] = nil end
+        if now > 0 and (now - (comp.lastKlSummonAt or 0)) < 1.2 then return false end
+    end
+
+    if not TalorianTP.IsCompanionReadyToCall(klIdx, 92026) then
+        return false
+    end
+
+    comp.lastKlSummonAt = now
+    comp.lastAnyCallAt = now
+    comp.lastCalledAt = now
+    comp.lastCalledSpell = 92026
+    pcall(CallCompanion, "CRITTER", klIdx)
+    TalorianTP.ScheduleRetinueSync(0.75)
+    return true
+end
+
+function TalorianTP.ToggleRetinueCompanion(kind)
+    local spellId, needle, normNeedle, label
+    if kind == 2 then
+        spellId, needle, normNeedle, label = 91200, "Талориан", "талориан", "Талориан"
+    elseif kind == 3 then
+        spellId, needle, normNeedle, label = 92026, "Кладбош", "кладбош", "Сборщик (Кладбоша)"
+    else
+        return false
+    end
+    local idx = TalorianTP.FindCritterCompanion(spellId, needle, normNeedle)
+    if not idx then
+        return false, label .. " не найден в списке спутников."
+    end
+    if not TalorianTP.IsCompanionReadyToCall(idx, spellId) then
+        return false, label .. ": способность на КД или персонаж занят."
+    end
+    local wasOut = (kind == 2) and IsTalorianSummoned() or TalorianTP.IsKladboshaSummoned()
+    local now = (type(GetTime) == "function" and GetTime()) or 0
+    local comp = TalorianTP._comp
+    comp.manualDismissed = comp.manualDismissed or {}
+    comp.manualDismissed[kind] = wasOut and true or nil
+    if kind == 2 then lastSummonTime = now else comp.lastKlSummonAt = now end
+    comp.lastAnyCallAt = now
+    comp.lastCalledAt = now
+    comp.lastCalledSpell = spellId
+    pcall(CallCompanion, "CRITTER", idx)
+    TalorianTP.ScheduleRetinueSync(0.65)
+    return true
 end
 
 local function BuildTalorianTargetLines()
@@ -841,6 +1100,11 @@ local function EnsureSecureExecButton()
     local btn = _G["TalorianSecureExecBtn"]
     if not btn then
         btn = CreateFrame("Button", "TalorianSecureExecBtn", UIParent, "SecureActionButtonTemplate")
+        btn:SetScript("PreClick", function(self)
+            if type(_G.TalorianTP_UpdateSecureMacro) == "function" then
+                _G.TalorianTP_UpdateSecureMacro(self)
+            end
+        end)
     end
     btn:SetAttribute("type", "macro")
     local en = TalorianTP_DB and TalorianTP_DB.enabled
@@ -961,11 +1225,11 @@ local function ResolveMacroIconIndex(icon)
     end
     local total = (type(GetNumMacroIcons) == "function") and (GetNumMacroIcons() or 0) or 0
     if type(icon) == "string" and icon ~= "" and total > 0 and type(GetMacroIconInfo) == "function" then
-        local target = icon:lower():gsub(".*\\", ""):gsub(".*\\/", ""):gsub("%.blp$", "")
+        local target = icon:lower():gsub(".*\\", ""):gsub(".*/", ""):gsub("%.blp$", "")
         for i = 1, total do
             local tex = GetMacroIconInfo(i)
             if type(tex) == "string" then
-                local clean = tex:lower():gsub(".*\\", ""):gsub(".*\\/", ""):gsub("%.blp$", "")
+                local clean = tex:lower():gsub(".*\\", ""):gsub(".*/", ""):gsub("%.blp$", "")
                 if clean == target then
                     return i
                 end
@@ -1156,15 +1420,15 @@ function TalorianTP_DeleteAllTalorianMacros()
     local maxAcc = _G.MAX_ACCOUNT_MACROS or MAX_ACCOUNT_MACROS or 36
     local count = 0
     for i = (maxAcc + (numChar or 0)), (maxAcc + 1), -1 do
-        local name = GetMacroInfo(i)
-        if name and name:find("^T_") then
+        local name, _, body = GetMacroInfo(i)
+        if name and name:find("^T_") and (body == nil or (type(body) == "string" and (body:find("TalorianTP_", 1, true) or body:find("Талориан", 1, true)))) then
             DeleteMacro(i)
             count = count + 1
         end
     end
     for i = (numAccount or 0), 1, -1 do
-        local name = GetMacroInfo(i)
-        if name and name:find("^T_") then
+        local name, _, body = GetMacroInfo(i)
+        if name and name:find("^T_") and (body == nil or (type(body) == "string" and (body:find("TalorianTP_", 1, true) or body:find("Талориан", 1, true)))) then
             DeleteMacro(i)
             count = count + 1
         end
@@ -1287,16 +1551,21 @@ end
 -- Авто-подтверждение всплывающих окон
 ---------------------------------------------------------------------------
 local function AutoAcceptPopup()
-    if StaticPopup1 and StaticPopup1:IsVisible() then
-        local w = StaticPopup1.which
-        local txt = _G["StaticPopup1Text"] and _G["StaticPopup1Text"]:GetText() or ""
-        local nTxt = TalorianTP_Norm(txt)
-        local isSafeTeleportPopup = (w == "GOSSIP_CONFIRM")
-            or nTxt:find("телепорт") or nTxt:find("перемест")
-            or nTxt:find("портал") or nTxt:find("талориан")
-        if isSafeTeleportPopup and StaticPopup1Button1 and StaticPopup1Button1:IsVisible() then
-            StaticPopup1Button1:Click()
-            return true
+    for idx = 1, 4 do
+        local sp = _G["StaticPopup" .. idx]
+        if sp and sp:IsVisible() then
+            local w = sp.which
+            local txtObj = _G["StaticPopup" .. idx .. "Text"]
+            local txt = txtObj and txtObj:GetText() or ""
+            local nTxt = TalorianTP_Norm(txt)
+            local isSafeTeleportPopup = (w == "GOSSIP_CONFIRM")
+                or nTxt:find("телепорт") or nTxt:find("перемест")
+                or nTxt:find("портал") or nTxt:find("талориан")
+            local b1 = _G["StaticPopup" .. idx .. "Button1"]
+            if isSafeTeleportPopup and b1 and b1:IsVisible() then
+                b1:Click()
+                return true
+            end
         end
     end
     return false
@@ -1361,14 +1630,31 @@ local function ProcessGossip()
 
     TalorianTP_DB.gossipLog = TalorianTP_DB.gossipLog or {}
     local currentLog = { time = (type(date) == "function") and date("%H:%M:%S") or "", options = {} }
+    local menuSigParts = {}
     for i = 1, count, 2 do
         local text = select(i, GetGossipOptions())
-        table.insert(currentLog.options, text or "")
+        local tStr = text or ""
+        table.insert(currentLog.options, tStr)
+        menuSigParts[#menuSigParts + 1] = tStr
     end
     table.insert(TalorianTP_DB.gossipLog, currentLog)
     if #TalorianTP_DB.gossipLog > 20 then
         table.remove(TalorianTP_DB.gossipLog, 1)
     end
+
+    local nowG = (type(GetTime) == "function" and GetTime()) or 0
+    if (nowG - (TalorianTP._gossipLastAt or 0)) > 3.0 then
+        TalorianTP._gossipHops = 0
+        TalorianTP._gossipSeen = {}
+    end
+    TalorianTP._gossipLastAt = nowG
+    local menuSig = table.concat(menuSigParts, "|")
+    TalorianTP._gossipSeen = TalorianTP._gossipSeen or {}
+    TalorianTP._gossipHops = (TalorianTP._gossipHops or 0) + 1
+    if TalorianTP._gossipHops > 7 or TalorianTP._gossipSeen[menuSig] then
+        return
+    end
+    TalorianTP._gossipSeen[menuSig] = true
 
     local mode = TalorianTP_DB.mode or "teleport"
 
@@ -1431,45 +1717,42 @@ local function ProcessGossip()
     for i = 1, count, 2 do
         local text = select(i, GetGossipOptions())
         if text and IsMatch(text, targetDest, destInfo and destInfo.aliases) then
-            SelectGossipOption((i + 1) / 2)
             isTeleporting = true
+            TalorianTP._tpConfirmUntil = nowG + 2.5
             confirmTimer = 0
+            SelectGossipOption((i + 1) / 2)
             AutoAcceptPopup()
             return
         end
     end
 
     -- ШАГ 2: Категории по эрам и типам
-    if isCapital then
-        for i = 1, count, 2 do
-            local text = select(i, GetGossipOptions())
-            local n = TalorianTP_Norm(text)
-            if n:find("назад") or n:find("back") then SelectGossipOption((i + 1) / 2); return end
-        end
-    elseif not isRaid then
-        for i = 1, count, 2 do
-            local text = select(i, GetGossipOptions())
-            local n = TalorianTP_Norm(text)
-            if exp == "WotLK" then
-                if n:find("лич") or ((n:find("подземел") or n:find("инст")) and (n:find("лк") or n:find("нордскол") or n:find("wotlk"))) then
-                    SelectGossipOption((i + 1) / 2); return
-                end
-            elseif exp == "TBC" then
-                if n:find("burning") or n:find("crusade") or ((n:find("подземел") or n:find("инст")) and (n:find("tbc") or n:find("бк") or n:find("запредел"))) then
-                    SelectGossipOption((i + 1) / 2); return
-                end
-            elseif exp == "Classic" then
-                if n:find("классическ") or ((n:find("подземел") or n:find("инст")) and (n:find("classic") or n:find("ванил") or n:find("азерот"))) then
-                    SelectGossipOption((i + 1) / 2); return
+    if not isCapital then
+        if not isRaid then
+            for i = 1, count, 2 do
+                local text = select(i, GetGossipOptions())
+                local n = TalorianTP_Norm(text)
+                if exp == "WotLK" then
+                    if n:find("лич") or ((n:find("подземел") or n:find("инст")) and (n:find("лк") or n:find("нордскол") or n:find("wotlk"))) then
+                        SelectGossipOption((i + 1) / 2); return
+                    end
+                elseif exp == "TBC" then
+                    if n:find("burning") or n:find("crusade") or ((n:find("подземел") or n:find("инст")) and (n:find("tbc") or n:find("бк") or n:find("запредел"))) then
+                        SelectGossipOption((i + 1) / 2); return
+                    end
+                elseif exp == "Classic" then
+                    if n:find("классическ") or ((n:find("подземел") or n:find("инст")) and (n:find("classic") or n:find("ванил") or n:find("азерот"))) then
+                        SelectGossipOption((i + 1) / 2); return
+                    end
                 end
             end
-        end
-    else
-        for i = 1, count, 2 do
-            local text = select(i, GetGossipOptions())
-            local n = TalorianTP_Norm(text)
-            if n:find("рейдов") or n:find("рейд") then
-                SelectGossipOption((i + 1) / 2); return
+        else
+            for i = 1, count, 2 do
+                local text = select(i, GetGossipOptions())
+                local n = TalorianTP_Norm(text)
+                if n:find("рейдов") or n:find("рейд") then
+                    SelectGossipOption((i + 1) / 2); return
+                end
             end
         end
     end
@@ -1492,7 +1775,7 @@ local function ProcessGossip()
         end
     end
 
-    -- ШАГ 5: Возврат назад при ошибке
+    -- ШАГ 5: Возврат назад (в т.ч. для столиц из подменю)
     for i = 1, count, 2 do
         local text = select(i, GetGossipOptions())
         local n = TalorianTP_Norm(text)
@@ -2603,6 +2886,7 @@ do
         bar:SetScript("OnSizeChanged", function()
             if (sf.total or 0) > visCount then layoutThumb() end
         end)
+        local stepBtns = { up, dn }
         bar:SetScript("OnUpdate", function(_, elapsed)
             if not isDragging and not up._held and not dn._held and not up._mouseStepped and not dn._mouseStepped then
                 return
@@ -2627,7 +2911,7 @@ do
                     if tgt ~= (sf.offset or 0) then clampAndRefresh(tgt) end
                 end
             end
-            for _, btn in ipairs({ up, dn }) do
+            for _, btn in ipairs(stepBtns) do
                 if btn._held then
                     btn._holdT = (btn._holdT or 0) + el
                     if btn._holdT >= 0.28 then
@@ -3342,7 +3626,17 @@ do
         if bugEdit.SetTextInsets then bugEdit:SetTextInsets(6, 6, 0, 0) end
         if bugEdit.SetText then bugEdit:SetText("https://t.me/sodooqie") end
         bugEdit:SetScript("OnEscapePressed", function(self) if self.ClearFocus then self:ClearFocus() end end)
-        bugEdit:SetScript("OnEditFocusGained", function(self) if self.HighlightText then self:HighlightText() end end)
+        if bugEdit.HookScript then
+            bugEdit:HookScript("OnEditFocusGained", function(self) if self.HighlightText then self:HighlightText() end end)
+        else
+            bugEdit:SetScript("OnEditFocusGained", function(self) if self.HighlightText then self:HighlightText() end end)
+        end
+        bugEdit:SetScript("OnTextChanged", function(self)
+            if self.GetText and self:GetText() ~= "https://t.me/sodooqie" then
+                if self.SetText then self:SetText("https://t.me/sodooqie") end
+                if self.HighlightText then self:HighlightText() end
+            end
+        end)
         bugEdit:SetScript("OnChar", function(self)
             if self.SetText then self:SetText("https://t.me/sodooqie") end
             if self.HighlightText then self:HighlightText() end
@@ -3369,7 +3663,17 @@ do
         if ghEdit.SetTextInsets then ghEdit:SetTextInsets(6, 6, 0, 0) end
         if ghEdit.SetText then ghEdit:SetText(ghUrl) end
         ghEdit:SetScript("OnEscapePressed", function(self) if self.ClearFocus then self:ClearFocus() end end)
-        ghEdit:SetScript("OnEditFocusGained", function(self) if self.HighlightText then self:HighlightText() end end)
+        if ghEdit.HookScript then
+            ghEdit:HookScript("OnEditFocusGained", function(self) if self.HighlightText then self:HighlightText() end end)
+        else
+            ghEdit:SetScript("OnEditFocusGained", function(self) if self.HighlightText then self:HighlightText() end end)
+        end
+        ghEdit:SetScript("OnTextChanged", function(self)
+            if self.GetText and self:GetText() ~= ghUrl then
+                if self.SetText then self:SetText(ghUrl) end
+                if self.HighlightText then self:HighlightText() end
+            end
+        end)
         ghEdit:SetScript("OnChar", function(self)
             if self.SetText then self:SetText(ghUrl) end
             if self.HighlightText then self:HighlightText() end
@@ -3395,11 +3699,13 @@ do
             if remVer then
                 verStatusFs:SetText("|cfffbbf24Есть v" .. tostring(remVer) .. "!|r")
                 PS.PaintBtn(ghOpenBtn, "green")
-                if ghOpenBtn.label then ghOpenBtn.label:SetText("Обновить") end
+                local lbl = ghOpenBtn.txt or ghOpenBtn.label
+                if lbl then lbl:SetText("Обновить") end
             else
                 verStatusFs:SetText("|cff4ade80Актуально|r")
                 PS.PaintBtn(ghOpenBtn, "dark")
-                if ghOpenBtn.label then ghOpenBtn.label:SetText("Ссылка") end
+                local lbl = ghOpenBtn.txt or ghOpenBtn.label
+                if lbl then lbl:SetText("Ссылка") end
             end
         end
     end
@@ -3653,7 +3959,7 @@ local function InitTalorianUI()
         local m = TalorianTP_DB and TalorianTP_DB.mode or "teleport"
         local modeNames = { teleport = "Телепорт", buffer = "Баффер", bank = "Банк", shop = "Магазин", auction = "Аукцион" }
         local mStr = modeNames[m] or m
-        self.subTarget:SetText("|cff94a3b8Режим|r |cffffffff" .. mStr .. "|r  |cff475569·|r  |cff94a3b8Цель|r |cfffbbf24" .. cur .. "|r")
+        self.subTarget:SetText("|cff94a3b8Режим|r |cffffffff" .. mStr .. "|r  |cff475569||r  |cff94a3b8Цель|r |cfffbbf24" .. cur .. "|r")
 
         local tag = GetDestMacroTag(cur)
         local hasMacro = GetCharMacroIndex(tag) ~= nil
@@ -3764,12 +4070,12 @@ local function InitTalorianUI()
     local resetTxt = resetBtn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     PS.ApplyFont(resetTxt, "B", 11.5)
     resetTxt:SetPoint("CENTER", 0, 0)
-    resetTxt:SetText("|cfff7dfb5Сброс КД · 100 |TInterface\\Icons\\INV_Misc_Coin_02:12|t|r")
+    resetTxt:SetText("|cfff7dfb5Сброс КД - 100 |TInterface\\Icons\\INV_Misc_Coin_02:12|t|r")
     resetBtn.txt = resetTxt
     f.resetBtn = resetBtn
 
     function f:UpdateResetCDHighlight()
-        local hasLocks = (GetNumSavedInstances() > 0)
+        local hasLocks = (next(lockedInstances) ~= nil)
         PS.PaintBtn(resetBtn, hasLocks and "green" or "dark")
     end
 
@@ -3814,8 +4120,12 @@ local function InitTalorianUI()
         PS.StyleTab(mb, "dark")
         mb.id = m.id
 
-        mb:SetAttribute("type", "macro")
-        mb:SetAttribute("macrotext", BuildTalorianSecureMacro(true))
+        if not (InCombatLockdown and InCombatLockdown()) then
+            mb:SetAttribute("type", "macro")
+            mb:SetAttribute("macrotext", BuildTalorianSecureMacro(true))
+        else
+            TalorianTP._pendingSecureInit = true
+        end
         mb:RegisterForClicks("LeftButtonUp")
 
         local modeTex = PS.PrimeTex(m.prime, m.icon)
@@ -4017,8 +4327,12 @@ local function InitTalorianUI()
         PS.StyleBtn(qBtn, "dark")
         qBtn.destName = qr.name
 
-        qBtn:SetAttribute("type", "macro")
-        qBtn:SetAttribute("macrotext", BuildTalorianSecureMacro(true))
+        if not (InCombatLockdown and InCombatLockdown()) then
+            qBtn:SetAttribute("type", "macro")
+            qBtn:SetAttribute("macrotext", BuildTalorianSecureMacro(true))
+        else
+            TalorianTP._pendingSecureInit = true
+        end
         qBtn:RegisterForClicks("LeftButtonUp")
 
         qBtn.txt = qBtn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
@@ -4610,9 +4924,13 @@ local function InitTalorianUI()
         selBar:Hide()
         btn.selBar = selBar
 
-        btn:SetAttribute("type", "macro")
-        btn:SetAttribute("shift-type1", "")
-        btn:SetAttribute("macrotext", BuildTalorianSecureMacro(true))
+        if not (InCombatLockdown and InCombatLockdown()) then
+            btn:SetAttribute("type", "macro")
+            btn:SetAttribute("shift-type1", "")
+            btn:SetAttribute("macrotext", BuildTalorianSecureMacro(true))
+        else
+            TalorianTP._pendingSecureInit = true
+        end
         btn:RegisterForClicks("LeftButtonUp")
 
         local ic = btn:CreateTexture(nil, "ARTWORK")
@@ -4784,6 +5102,8 @@ local function InitTalorianUI()
 
     function f:ApplyBlockLayout()
         TalorianTP:EnsureUIDB()
+        local inCombat = (InCombatLockdown and InCombatLockdown()) and true or false
+        if inCombat then TalorianTP._pendingLayoutRefresh = true end
         local hdrOn = TalorianTP:IsBlockEnabled("headerUtils")
         if self.resetBtn then if hdrOn then self.resetBtn:Show() else self.resetBtn:Hide() end end
         if self.bindBtn then if hdrOn then self.bindBtn:Show() else self.bindBtn:Hide() end end
@@ -4791,12 +5111,14 @@ local function InitTalorianUI()
 
         local curY = -48
         if TalorianTP:IsBlockEnabled("modeBar") then
-            self.modeBar:ClearAllPoints()
-            self.modeBar:SetPoint("TOPLEFT", 16, curY)
-            self.modeBar:SetPoint("TOPRIGHT", -16, curY)
-            self.modeBar:Show()
+            if not inCombat then
+                self.modeBar:ClearAllPoints()
+                self.modeBar:SetPoint("TOPLEFT", 16, curY)
+                self.modeBar:SetPoint("TOPRIGHT", -16, curY)
+                self.modeBar:Show()
+            end
             curY = curY - 26
-        else
+        elseif not inCombat then
             self.modeBar:Hide()
         end
 
@@ -4854,6 +5176,8 @@ local function InitTalorianUI()
 
     -- Переключение вкладок с динамическим перераспределением высоты
     function f:SwitchTab(tabId)
+        local inCombat = (InCombatLockdown and InCombatLockdown()) and true or false
+        if inCombat then TalorianTP._pendingLayoutRefresh = true end
         for _, tab in ipairs(self.tabs) do
             if tab.id == tabId then
                 PS.PaintBtn(tab, "gold")
@@ -4869,12 +5193,14 @@ local function InitTalorianUI()
         local botPad = TalorianTP:IsBlockEnabled("bottomTools") and 46 or 14
 
         if showDiff and self.diffBar then
-            self.diffBar:ClearAllPoints()
-            self.diffBar:SetPoint("TOPLEFT", 16, y)
-            self.diffBar:SetPoint("TOPRIGHT", -16, y)
-            self.diffBar:Show()
+            if not inCombat then
+                self.diffBar:ClearAllPoints()
+                self.diffBar:SetPoint("TOPLEFT", 16, y)
+                self.diffBar:SetPoint("TOPRIGHT", -16, y)
+                self.diffBar:Show()
+            end
             y = y - 26
-        elseif self.diffBar then
+        elseif self.diffBar and not inCombat then
             self.diffBar:Hide()
         end
 
@@ -4890,12 +5216,16 @@ local function InitTalorianUI()
                 self.diffLabel:Show()
                 for _, db in ipairs(self.dungeonDiffBtns) do db:Hide() end
                 if self.dungeonSingleDiffBtn then self.dungeonSingleDiffBtn:Hide() end
-                for _, qb in ipairs(self.quickRaidBtns) do qb:Show() end
+                if not inCombat then
+                    for _, qb in ipairs(self.quickRaidBtns) do qb:Show() end
+                end
                 self.fourMacroBtn:Show()
             end
             self.settingsPanel:Hide()
             if self.serverPanel then self.serverPanel:Hide() end
-            for _, btn in ipairs(self.destButtons) do btn:Show() end
+            if not inCombat then
+                for _, btn in ipairs(self.destButtons) do btn:Show() end
+            end
         elseif tabId == 2 then
             self.raidEraBar:Hide()
             self.dungeonEraBar:ClearAllPoints()
@@ -4908,12 +5238,16 @@ local function InitTalorianUI()
                 self.diffLabel:Show()
                 for _, rb in ipairs(self.raidDiffBtns) do rb:Hide() end
                 if self.raidSingleDiffBtn then self.raidSingleDiffBtn:Hide() end
-                for _, qb in ipairs(self.quickRaidBtns) do qb:Hide() end
+                if not inCombat then
+                    for _, qb in ipairs(self.quickRaidBtns) do qb:Hide() end
+                end
                 self.fourMacroBtn:Hide()
             end
             self.settingsPanel:Hide()
             if self.serverPanel then self.serverPanel:Hide() end
-            for _, btn in ipairs(self.destButtons) do btn:Show() end
+            if not inCombat then
+                for _, btn in ipairs(self.destButtons) do btn:Show() end
+            end
         elseif tabId == 3 then
             self.raidEraBar:Hide()
             self.dungeonEraBar:Hide()
@@ -4922,11 +5256,15 @@ local function InitTalorianUI()
             for _, db in ipairs(self.dungeonDiffBtns) do db:Hide() end
             if self.raidSingleDiffBtn then self.raidSingleDiffBtn:Hide() end
             if self.dungeonSingleDiffBtn then self.dungeonSingleDiffBtn:Hide() end
-            for _, qb in ipairs(self.quickRaidBtns) do qb:Hide() end
+            if not inCombat then
+                for _, qb in ipairs(self.quickRaidBtns) do qb:Hide() end
+            end
             self.fourMacroBtn:Hide()
             self.settingsPanel:Hide()
             if self.serverPanel then self.serverPanel:Hide() end
-            for _, btn in ipairs(self.destButtons) do btn:Show() end
+            if not inCombat then
+                for _, btn in ipairs(self.destButtons) do btn:Show() end
+            end
         elseif tabId == 4 then
             self.raidEraBar:Hide()
             self.dungeonEraBar:Hide()
@@ -4935,9 +5273,11 @@ local function InitTalorianUI()
             for _, db in ipairs(self.dungeonDiffBtns) do db:Hide() end
             if self.raidSingleDiffBtn then self.raidSingleDiffBtn:Hide() end
             if self.dungeonSingleDiffBtn then self.dungeonSingleDiffBtn:Hide() end
-            for _, qb in ipairs(self.quickRaidBtns) do qb:Hide() end
+            if not inCombat then
+                for _, qb in ipairs(self.quickRaidBtns) do qb:Hide() end
+                for _, btn in ipairs(self.destButtons) do btn:Hide() end
+            end
             self.fourMacroBtn:Hide()
-            for _, btn in ipairs(self.destButtons) do btn:Hide() end
             if self.serverPanel then self.serverPanel:Hide() end
             if self.UpdateSettingsUI then self:UpdateSettingsUI() end
             self.settingsPanel:Show()
@@ -4949,9 +5289,11 @@ local function InitTalorianUI()
             for _, db in ipairs(self.dungeonDiffBtns) do db:Hide() end
             if self.raidSingleDiffBtn then self.raidSingleDiffBtn:Hide() end
             if self.dungeonSingleDiffBtn then self.dungeonSingleDiffBtn:Hide() end
-            for _, qb in ipairs(self.quickRaidBtns) do qb:Hide() end
+            if not inCombat then
+                for _, qb in ipairs(self.quickRaidBtns) do qb:Hide() end
+                for _, btn in ipairs(self.destButtons) do btn:Hide() end
+            end
             self.fourMacroBtn:Hide()
-            for _, btn in ipairs(self.destButtons) do btn:Hide() end
             self.settingsPanel:Hide()
             if self.serverPanel then
                 self.serverPanel:Show()
@@ -4960,9 +5302,11 @@ local function InitTalorianUI()
             end
         end
 
-        self.contentFrame:ClearAllPoints()
-        self.contentFrame:SetPoint("TOPLEFT", 16, y)
-        self.contentFrame:SetPoint("BOTTOMRIGHT", -16, botPad)
+        if not inCombat then
+            self.contentFrame:ClearAllPoints()
+            self.contentFrame:SetPoint("TOPLEFT", 16, y)
+            self.contentFrame:SetPoint("BOTTOMRIGHT", -16, botPad)
+        end
 
         if tabId ~= 4 then
             local eb = rawget(_G, "TalorianBugLinkEditBox")
@@ -5026,6 +5370,8 @@ local function InitTalorianUI()
             currentList = GetCurrentCapitalList()
         end
 
+        local inCombat = (InCombatLockdown and InCombatLockdown()) and true or false
+        if inCombat then TalorianTP._pendingLayoutRefresh = true end
         local ap = rawget(_G, "AttuneParser")
         local showCardProg = TalorianTP:IsBlockEnabled("cardProgress")
         local zaCache = {}
@@ -5043,7 +5389,7 @@ local function InitTalorianUI()
 
                 local curD = data.isRaid and raidDiff or dungeonDiff
                 local isSelected = (data.name == targetRaid)
-                local hasLock = IsInstanceLocked(data.name, curD, data.isRaid, data.exp)
+                local hasLock = IsInstanceLocked(data.name, curD, data.isRaid, data.exp, data.aliases)
                 PS.PaintCardRow(btn, isSelected, hasLock)
 
                 if showCardProg and ap and ap.GetZoneAnalysis and data.attune then
@@ -5071,7 +5417,7 @@ local function InitTalorianUI()
                         local pCol = (donePct >= 100) and "|cff4ade80"
                             or (donePct >= 75 and "|cffa3e635"
                             or (donePct >= 35 and "|cfffbbf24" or "|cff7dd3fc"))
-                        btn.subtitle:SetText(string.format("%s%d%%|r |cff94a3b8(%d/%d)|r  |cff475569·|r  |cff94a3b8%s|r",
+                        btn.subtitle:SetText(string.format("%s%d%%|r |cff94a3b8(%d/%d)|r  |cff475569||r  |cff94a3b8%s|r",
                             pCol, donePct, doneCnt, za.totalPool, data.short or data.exp))
 
                         UpdateProgressBarWidget(btn, donePct, absPct)
@@ -5138,10 +5484,10 @@ local function InitTalorianUI()
                     btn.mBtn.txt:SetText("|cff64748b+M|r")
                 end
 
-                btn:Show()
+                if not inCombat then btn:Show() end
             else
                 btn.destData = nil
-                btn:Hide()
+                if not inCombat then btn:Hide() end
             end
         end
 
@@ -5199,12 +5545,12 @@ local function InitTalorianUI()
     function f:UpdateStatusNote()
         local _, foundPet = IsTalorianSummoned()
         if not foundPet then
-            self.statusNote:SetText("|cffff9494Талориан не призван|r |cff64748b· сейчас доступен только просмотр прогресса вещей|r")
+            self.statusNote:SetText("|cffff9494Талориан не призван|r |cff64748b- сейчас доступен только просмотр прогресса вещей|r")
             return
         end
         local k = TalorianTP_DB and TalorianTP_DB.interactKey or "ъ"
         local en = TalorianTP_DB and TalorianTP_DB.enabled and "|cff4ade80ВКЛ|r" or "|cfff87171ВЫКЛ|r"
-        self.statusNote:SetText("|cff94a3b8Бинд|r |cffffffff[" .. k .. "]|r (" .. en .. ")  |cff475569·|r  |cff94a3b8Метка|r " .. ICON_DIAMOND .. "  |cff475569·|r  |cff64748bЛКМ по карточке: выбор / ТП|r")
+        self.statusNote:SetText("|cff94a3b8Бинд|r |cffffffff[" .. k .. "]|r (" .. en .. ")  |cff475569||r  |cff94a3b8Метка|r " .. ICON_DIAMOND .. "  |cff475569||r  |cff64748bЛКМ по карточке: выбор / ТП|r")
     end
 
     local createDestMacroBtn = CreateFrame("Button", nil, statusBar)
@@ -5259,12 +5605,14 @@ local function InitTalorianUI()
         elseif ap and type(ap.OpenUI) == "function" then
             ap:OpenUI("top")
             RaiseFrameFront(rawget(_G, "AttuneParserFrame"))
-        elseif TalorianTP_ToggleTopWindow then
+        elseif ap and TalorianTP_ToggleTopWindow then
             TalorianTP_ToggleTopWindow()
         elseif rawget(_G, "AttuneAtlas_Toggle") then
             AttuneAtlas_Toggle()
             local af = rawget(_G, "AttuneAtlasFrame")
             if af and af:IsShown() then RaiseFrameFront(af) end
+        elseif TalorianTP_ToggleTopWindow then
+            TalorianTP_ToggleTopWindow()
         end
     end)
     atlasBtn:SetScript("OnEnter", function(self)
@@ -5613,6 +5961,8 @@ eventFrame:RegisterEvent("CHAT_MSG_ADDON")
 eventFrame:RegisterEvent("UPDATE_MOUSEOVER_UNIT")
 eventFrame:RegisterEvent("COMPANION_UPDATE")
 eventFrame:RegisterEvent("COMPANION_LEARNED")
+eventFrame:RegisterEvent("UNIT_PET")
+eventFrame:RegisterEvent("UI_ERROR_MESSAGE")
 eventFrame:RegisterEvent("BAG_UPDATE")
 eventFrame:RegisterEvent("BANKFRAME_OPENED")
 eventFrame:RegisterEvent("PLAYER_EQUIPMENT_CHANGED")
@@ -5792,7 +6142,8 @@ eventFrame:SetScript("OnEvent", function(self, event, arg1, arg2, arg3, arg4)
         pcall(EnsureAttuneParserBridge)
 
         if TalorianTP_DB.enabled then
-            SummonTalorianIfNeeded()
+            local now = (type(GetTime) == "function" and GetTime()) or 0
+            TalorianTP._comp.zoneGraceUntil = now + 2.8
             targetPollTimer = 4.0
             targetPollElapsed = 0
         end
@@ -5804,6 +6155,7 @@ eventFrame:SetScript("OnEvent", function(self, event, arg1, arg2, arg3, arg4)
         CreateMinimapButton()
         RegisterTalorianPrimeHub(false)
         RefreshZoneSummaryCache()
+        if type(RequestRaidInfo) == "function" then pcall(RequestRaidInfo) end
         RefreshRaidLocks()
         EnsureSecureExecButton()
         RefreshTalorianOverrideBinding()
@@ -5817,40 +6169,68 @@ eventFrame:SetScript("OnEvent", function(self, event, arg1, arg2, arg3, arg4)
             end
         end
         if TalorianTP_DB and TalorianTP_DB.enabled then
-            SummonTalorianIfNeeded()
+            local now = (type(GetTime) == "function" and GetTime()) or 0
+            TalorianTP._comp.zoneGraceUntil = math.max(TalorianTP._comp.zoneGraceUntil or 0, now + 2.8)
             targetPollTimer = 4.0
             targetPollElapsed = 0
         end
-    elseif event == "PLAYER_TARGET_CHANGED" or event == "PLAYER_FOCUS_CHANGED" or event == "UPDATE_MOUSEOVER_UNIT" then
+    elseif event == "PLAYER_TARGET_CHANGED" or event == "PLAYER_FOCUS_CHANGED" then
         CheckAndMarkTalorian(true)
+    elseif event == "UPDATE_MOUSEOVER_UNIT" then
+        CheckAndMarkTalorian(false, "mouseover")
     elseif event == "UPDATE_BINDINGS" then
         RefreshTalorianOverrideBinding()
     elseif event == "PLAYER_REGEN_ENABLED" then
-        if TalorianTP_DB and TalorianTP_DB.enabled then
-            SummonTalorianIfNeeded()
+        -- Не вызываем CallCompanion мгновенно при выходе из боя (часто ещё идёт ГКД -> «Способность пока недоступна»)
+        local now = (type(GetTime) == "function" and GetTime()) or 0
+        TalorianTP._comp.combatDeferUntil = math.max(TalorianTP._comp.combatDeferUntil or 0, now + 1.8)
+        if TalorianTP._pendingSecureInit and mainUI then
+            TalorianTP._pendingSecureInit = nil
+            for _, b in ipairs(mainUI.modeBtns or {}) do b:SetAttribute("type", "macro") end
+            for _, b in ipairs(mainUI.quickRaidBtns or {}) do b:SetAttribute("type", "macro") end
+            for _, b in ipairs(mainUI.destButtons or {}) do
+                b:SetAttribute("type", "macro")
+                b:SetAttribute("shift-type1", "")
+            end
         end
         UpdateAllSecureButtonsMacro()
+        if TalorianTP._pendingLayoutRefresh and mainUI and mainUI.ApplyBlockLayout then
+            TalorianTP._pendingLayoutRefresh = nil
+            mainUI:ApplyBlockLayout()
+        end
+    elseif event == "UI_ERROR_MESSAGE" then
+        local now = (type(GetTime) == "function" and GetTime()) or 0
+        if (now - (TalorianTP._comp.lastCalledAt or 0)) < 0.6 then
+            TalorianTP._comp.errorBackoffUntil = math.max(TalorianTP._comp.errorBackoffUntil or 0, now + 15.0)
+        end
     elseif event == "GOSSIP_SHOW" then
         CheckAndMarkTalorian(false)
         ProcessGossip()
     elseif event == "MERCHANT_SHOW" then
         CheckAndMarkTalorian(false)
     elseif event == "GOSSIP_CLOSED" then
-        isTeleporting = false
-        confirmTimer = 0
+        TalorianTP._gossipHops = 0
+        TalorianTP._gossipSeen = {}
     elseif event == "GOSSIP_CONFIRM" then
-        if isTeleporting and AutoAcceptPopup() then
+        local nowC = (type(GetTime) == "function" and GetTime()) or 0
+        if (isTeleporting or nowC <= (TalorianTP._tpConfirmUntil or 0)) and AutoAcceptPopup() then
             isTeleporting = false
+            TalorianTP._tpConfirmUntil = 0
             confirmTimer = 0
         end
     elseif event == "PLAYER_ENTERING_WORLD" or event == "ZONE_CHANGED_NEW_AREA" then
         pcall(EnsureAttuneParserBridge)
         RefreshZoneSummaryCache()
+        if type(RequestRaidInfo) == "function" then pcall(RequestRaidInfo) end
         RefreshRaidLocks()
+        local now = (type(GetTime) == "function" and GetTime()) or 0
+        TalorianTP._comp.critterCache = nil
+        TalorianTP._comp.zoneGraceUntil = now + 2.8
+        TalorianTP._comp.errorBackoffUntil = 0
+        TalorianTP.ScheduleRetinueSync(0.65)
         if TalorianTP_DB and TalorianTP_DB.enabled then
             local _, foundPet = IsTalorianSummoned()
             if foundPet then
-                SummonTalorianIfNeeded()
                 targetPollTimer = 4.0
                 targetPollElapsed = 0
             else
@@ -5869,7 +6249,11 @@ eventFrame:SetScript("OnEvent", function(self, event, arg1, arg2, arg3, arg4)
         end
     elseif event == "BAG_UPDATE" or event == "BANKFRAME_OPENED" or event == "PLAYER_EQUIPMENT_CHANGED" then
         InvalidateOwnedZoneCache()
-    elseif event == "COMPANION_UPDATE" or event == "COMPANION_LEARNED" then
+    elseif event == "COMPANION_UPDATE" or event == "COMPANION_LEARNED" or (event == "UNIT_PET" and arg1 == "player") then
+        local now = (type(GetTime) == "function" and GetTime()) or 0
+        TalorianTP._comp.critterCache = nil
+        TalorianTP._comp.combatDeferUntil = math.max(TalorianTP._comp.combatDeferUntil or 0, now + 2.0)
+        TalorianTP.ScheduleRetinueSync(0.55)
         if TalorianTP_DB and TalorianTP_DB.enabled then
             local isSumm, foundPet = IsTalorianSummoned()
             if not foundPet then
@@ -5877,9 +6261,7 @@ eventFrame:SetScript("OnEvent", function(self, event, arg1, arg2, arg3, arg4)
                 if mainUI and mainUI:IsVisible() and mainUI.UpdateStatusNote then
                     mainUI:UpdateStatusNote()
                 end
-            elseif not isSumm then
-                SummonTalorianIfNeeded()
-            else
+            elseif isSumm then
                 CheckAndMarkTalorian(false)
             end
             UpdateAllSecureButtonsMacro()
@@ -5890,7 +6272,8 @@ eventFrame:SetScript("OnEvent", function(self, event, arg1, arg2, arg3, arg4)
         if arg3 and (arg3 == "WHISPER" or arg3 == "PARTY" or arg3 == "RAID" or arg3 == "GUILD" or arg3 == "BATTLEGROUND")
             and arg4 and arg4 ~= "" and type(UnitName) == "function" then
             local me = UnitName("player")
-            if me and me ~= "" and arg4 ~= me then return end
+            local bare4 = tostring(arg4):match("^([^%-]+)") or arg4
+            if me and me ~= "" and bare4 ~= me then return end
         end
         if arg1 == "ASMSG_ATC_ZONES" then
             RefreshZoneSummaryCache(arg2)
@@ -5905,12 +6288,35 @@ end)
 
 local periodicSummonTimer = 0
 eventFrame:SetScript("OnUpdate", function(self, elapsed)
-    if isTeleporting then
-        confirmTimer = confirmTimer + elapsed
-        if confirmTimer > 0.05 then
+    local nowU = (type(GetTime) == "function" and GetTime()) or 0
+    if isTeleporting or nowU <= (TalorianTP._tpConfirmUntil or 0) then
+        if (TalorianTP._tpConfirmUntil or 0) > 0 and nowU > TalorianTP._tpConfirmUntil then
+            isTeleporting = false
+            TalorianTP._tpConfirmUntil = 0
             confirmTimer = 0
-            if AutoAcceptPopup() then
-                isTeleporting = false
+        else
+            confirmTimer = confirmTimer + elapsed
+            if confirmTimer > 0.05 then
+                confirmTimer = 0
+                if AutoAcceptPopup() then
+                    isTeleporting = false
+                    TalorianTP._tpConfirmUntil = 0
+                end
+            end
+        end
+    end
+
+    local comp = TalorianTP._comp
+    if comp and (comp.retReqPendingAt or 0) > 0 then
+        local now = (type(GetTime) == "function" and GetTime()) or 0
+        if now >= comp.retReqPendingAt then
+            comp.retReqPendingAt = 0
+            if (now - (comp.retLastReqAt or 0)) >= 0.45 and type(SendAddonMessage) == "function" and type(UnitName) == "function" then
+                local me = UnitName("player")
+                if me and me ~= "" then
+                    comp.retLastReqAt = now
+                    pcall(SendAddonMessage, "ACMSG_PRIMERET", "get", "WHISPER", me)
+                end
             end
         end
     end
@@ -5919,7 +6325,6 @@ eventFrame:SetScript("OnUpdate", function(self, elapsed)
         targetPollElapsed = targetPollElapsed + elapsed
         if targetPollElapsed >= 0.1 then
             targetPollElapsed = 0
-            SummonTalorianIfNeeded()
             if CheckAndMarkTalorian(true) then
                 targetPollTimer = 0
             else
@@ -5928,18 +6333,23 @@ eventFrame:SetScript("OnUpdate", function(self, elapsed)
         end
     end
 
-    -- Периодическая проверка наличия Талориана в фоне каждые 1.5 сек (при включенном аддоне)
+    -- Периодическая безопасная проверка спутников (Талориан и Сборщик/Кладбоша) раз в 2.5 сек
     periodicSummonTimer = periodicSummonTimer + elapsed
-    if periodicSummonTimer >= 1.5 then
+    if periodicSummonTimer >= 2.5 then
         periodicSummonTimer = 0
-        if TalorianTP_DB and TalorianTP_DB.enabled and not InCombatLockdown() then
+        local inC = (type(InCombatLockdown) == "function" and InCombatLockdown())
+            or (type(UnitAffectingCombat) == "function" and UnitAffectingCombat("player"))
+        if TalorianTP_DB and TalorianTP_DB.enabled and not inC then
             local isSumm, foundPet = IsTalorianSummoned()
             if not foundPet then
                 targetPollTimer = 0
             elseif not isSumm then
-                SummonTalorianIfNeeded()
+                SummonTalorianIfNeeded(true)
             else
                 CheckAndMarkTalorian(false)
+            end
+            if TalorianTP.SummonKladboshaIfNeeded then
+                TalorianTP.SummonKladboshaIfNeeded(true)
             end
         end
     end
@@ -5952,9 +6362,6 @@ end)
 ---------------------------------------------------------------------------
 -- Слэш-команды
 ---------------------------------------------------------------------------
--- Немедленная инициализация кнопки миникарты при загрузке файла
-CreateMinimapButton()
-
 SLASH_TALORIANTP1 = "/ttp"
 SLASH_TALORIANTP2 = "/talorian"
 SlashCmdList["TALORIANTP"] = function(msg)
@@ -6526,7 +6933,7 @@ local function ReadGameTooltipData(setterFunc, fallbackItemId, fallbackLink)
                 end
             end
 
-            local progPct = l:match("Поглощ[ее][нн][^:]*:%s*(%d+)%%") or l:match("Поглощено%s*%((%d+)%%%)") or l:match("Поглощение:%s*(%d+)%%")
+            local progPct = l:match("Поглощен[^:]*:%s*(%d+)%%") or l:match("Поглощён[^:]*:%s*(%d+)%%") or l:match("Поглощено%s*%((%d+)%%%)") or l:match("Поглощение:%s*(%d+)%%")
             if progPct then
                 pct = math.max(pct, tonumber(progPct) or 0)
                 hasAbsorption = true
@@ -7653,7 +8060,7 @@ do
                     table.insert(list, {
                         dest = d, modeAvailable = modeAvail, done = done, total = total,
                         newCnt = newCnt, forgeCnt = forgeCnt, pct = pct, remainStats = remStats,
-                        locked = IsInstanceLocked(d.name),
+                        locked = IsInstanceLocked(d.name, effDiff, d.isRaid, d.exp, d.aliases),
                     })
                 end
             end
@@ -7696,7 +8103,7 @@ do
 
         if totPool > 0 then
             local allPct = math.floor((totDone / totPool) * 100 + 0.5)
-            f.summaryTxt:SetText(string.format("Выборка |cff4ade80%d/%d (%d%%)|r  |cff475569·|r  Новых |cff4ade80%d|r  |cff475569·|r  Ковка |cfffbbf24%d|r  |cff475569·|r  Ост. |cff38bdf8+%s стат.|r",
+            f.summaryTxt:SetText(string.format("Выборка |cff4ade80%d/%d (%d%%)|r  |cff475569||r  Новых |cff4ade80%d|r  |cff475569||r  Ковка |cfffbbf24%d|r  |cff475569||r  Ост. |cff38bdf8+%s стат.|r",
                 totDone, totPool, allPct, totNew, totForge, FormatStatValue(totStats)))
         else
             f.summaryTxt:SetText("Выберите рейд или подземелье слева для просмотра предметов и источников.")
@@ -7896,15 +8303,39 @@ do
             ResetExplorerScrolls()
             RefreshExplorerAll(false)
         end)
+        local searchTimer = CreateFrame("Frame", nil, f)
+        searchTimer:Hide()
+        searchTimer._rem = 0
+        searchTimer:SetScript("OnUpdate", function(self, el)
+            self._rem = (self._rem or 0) - (el or 0)
+            if self._rem <= 0 then
+                self:Hide()
+                if f:IsShown() then
+                    ResetExplorerScrolls()
+                    RefreshExplorerAll(false)
+                end
+            end
+        end)
         searchEdit:SetScript("OnEscapePressed", function(self) if self.ClearFocus then self:ClearFocus() end end)
-        searchEdit:SetScript("OnEnterPressed", function(self) if self.ClearFocus then self:ClearFocus() end end)
-        searchEdit:SetScript("OnTextChanged", function(self)
+        searchEdit:SetScript("OnEnterPressed", function(self)
+            searchTimer:Hide()
+            if self.ClearFocus then self:ClearFocus() end
+            ResetExplorerScrolls()
+            RefreshExplorerAll(false)
+        end)
+        searchEdit:SetScript("OnTextChanged", function(self, isUserInput)
             local txt = self:GetText() or ""
             expState.query = txt
             if txt ~= "" then ph:Hide(); clearSearchBtn:Show() else ph:Show(); clearSearchBtn:Hide() end
             if f._suppressSearch then return end
-            ResetExplorerScrolls()
-            RefreshExplorerAll(false)
+            if isUserInput == true and txt ~= "" then
+                searchTimer._rem = 0.16
+                searchTimer:Show()
+            else
+                searchTimer:Hide()
+                ResetExplorerScrolls()
+                RefreshExplorerAll(false)
+            end
         end)
         f.searchPh = ph
         f.clearSearchBtn = clearSearchBtn
@@ -8775,7 +9206,11 @@ do
                 local gSuffix = ((eq.guildPct or 0) > 0) and string.format(", Ги+%d%%", eq.guildPct) or ""
                 GameTooltip:AddDoubleLine("Надето в прокачке:", string.format("%d предм. (опыт %s%s, ~%d об. / %d данж-кв.)", eq.count or 0, multStr, gSuffix, eq.questsToFinishAllNormal or 0, eq.questsToFinishAllDungeon or 0), 0.85, 0.85, 0.85, 0.4, 1, 0.5)
                 if eq.worldLocked80 then
-                    GameTooltip:AddLine("Внимание: открыт блок опыта мира 80 ур.!", 1, 0.55, 0.25)
+                    local wlN = tonumber(eq.worldLocked80Count) or 0
+                    local wlTxt = (wlN > 0)
+                        and string.format("Вещи 80 ур. (%d шт.): не растут от мобов в мире (нужны задания/данжи).", wlN)
+                        or "Вещи 80 ур.: не растут от мобов в мире (нужны задания/данжи)."
+                    GameTooltip:AddLine(wlTxt, 1, 0.55, 0.25, true)
                 end
             end
             if par and par.loaded and (par.level or 0) > 0 then
@@ -9772,7 +10207,8 @@ local PLAYER_DIST = { WHISPER = true, PARTY = true, RAID = true, GUILD = true, B
 local function IsServerAddonMsg(dist, sender)
     if dist and PLAYER_DIST[dist] and sender and sender ~= "" and type(UnitName) == "function" then
         local me = UnitName("player")
-        if me and me ~= "" and sender ~= me then
+        local bare = tostring(sender):match("^([^%-]+)") or sender
+        if me and me ~= "" and bare ~= me then
             return false
         end
     end
@@ -9854,7 +10290,20 @@ local function EnsureSCDB()
     end
     local db = TalorianTP_DB.serverCtrl
     if type(db.pepePresets) ~= "table" then db.pepePresets = {} end
-    if type(db.buildPresets) ~= "table" then db.buildPresets = {} end
+    if type(db.buildPresetsByChar) ~= "table" then db.buildPresetsByChar = {} end
+    local rNm = (type(GetRealmName) == "function" and GetRealmName()) or "Default"
+    local pNm = (type(UnitName) == "function" and UnitName("player")) or "Player"
+    local ck = tostring(rNm) .. "|" .. tostring(pNm)
+    if type(db.buildPresetsByChar[ck]) ~= "table" then
+        -- One-time migration of legacy account-wide buildPresets to current character
+        if type(db.buildPresets) == "table" and next(db.buildPresets) ~= nil and not db._buildPresetsMigrated then
+            db.buildPresetsByChar[ck] = db.buildPresets
+            db._buildPresetsMigrated = true
+        else
+            db.buildPresetsByChar[ck] = {}
+        end
+    end
+    db.buildPresets = db.buildPresetsByChar[ck]
     if db.autoPepeMerchant == nil then db.autoPepeMerchant = false end
     if db.gvKeepGold == nil then db.gvKeepGold = 5000 end
     if db.hudEnabled == nil then db.hudEnabled = false end
@@ -9918,8 +10367,7 @@ local function ResolvePepeSkinName(skinIdx)
         end
         local tbl = pp.SKINS or pp.skins or pp.skinNames
         if type(tbl) == "table" then
-            local entry = tbl[skinIdx]
-            if entry == nil then entry = tbl[skinIdx - 1] end
+            local entry = (tbl[0] ~= nil) and tbl[skinIdx - 1] or tbl[skinIdx]
             local nm = type(entry) == "table" and (entry.name or entry.title or entry[1]) or entry
             if type(nm) == "string" and nm ~= "" then return nm end
         end
@@ -9937,8 +10385,7 @@ local function ResolvePepePerkName(idx)
         end
         local tbl = pp.PERK or pp.PERKS or pp.perks or pp.perkNames
         if type(tbl) == "table" then
-            local entry = tbl[idx]
-            if entry == nil then entry = tbl[idx - 1] end
+            local entry = (tbl[0] ~= nil) and tbl[idx - 1] or tbl[idx]
             local nm = type(entry) == "table" and (entry.name or entry.title or entry[1]) or entry
             if type(nm) == "string" and nm ~= "" then return nm end
         end
@@ -10065,6 +10512,7 @@ function SC:RequestAllStates(force)
         return false
     end
     SC._lastReqAllAt = now
+    if TTP._comp then TTP._comp.retLastReqAt = now end
     SendSrv("ACMSG_TALORIAN", "get")
     SendAddonWhisp("ACMSG_PRIMERET", "get")
     SendAddonWhisp("ACMSG_GOLDVAULT", "get")
@@ -10132,6 +10580,11 @@ end
 function SC:ToggleRetResummon()
     SC.ret.resummon = not SC.ret.resummon
     SendAddonWhisp("ACMSG_PRIMERET", "resummon:" .. (SC.ret.resummon and "1" or "0"))
+    if SC.ret.resummon and TTP._comp then
+        TTP._comp.errorBackoffUntil = 0
+        TTP._comp.manualDismissed = {}
+        if TTP.ScheduleRetinueSync then TTP.ScheduleRetinueSync(0.35) end
+    end
     NotifyUI()
 end
 
@@ -10161,8 +10614,25 @@ function SC:GoldVaultTransfer(mode, copperArg)
         mode = "dep"
     elseif mode == "wd" then
         local myMoney = (type(GetMoney) == "function" and GetMoney()) or 0
+        if SC.gv.balance ~= nil and SC.gv.balance <= 0 then
+            SetStatus("В сейфе нет золота для снятия.")
+            return false
+        end
+        if SC.gv.balance ~= nil and copper > SC.gv.balance then
+            copper = SC.gv.balance
+        end
         if (myMoney + copper) >= MAX_MONEY then
             copper = math_max(0, MAX_MONEY - myMoney - 1)
+            if copper <= 0 then
+                SetStatus("Достигнут лимит золота в сумках.")
+                return false
+            end
+        end
+    elseif mode == "dep" then
+        local myMoney = (type(GetMoney) == "function" and GetMoney()) or 0
+        if myMoney > 0 and copper > myMoney then
+            SetStatus("Недостаточно золота в сумках для внесения.")
+            return false
         end
     end
     if copper <= 0 then
@@ -10199,7 +10669,10 @@ end
 function SC:GetDefaultPepePresetMask(kind)
     SC:SyncPepeFromGlobal()
     local unlocked = SC.pepe.mask or 0
-    local maxSlots = SC.pepe.slots or math_min(5, CountBits(unlocked))
+    local maxSlots = SC.pepe.slots or 0
+    if maxSlots <= 0 then
+        maxSlots = math_min(5, CountBits(unlocked))
+    end
     if maxSlots <= 0 then return 0 end
     local order = (kind == "merchant") and MERCH_PREF_ORDER or TRAVEL_PREF_ORDER
     local m, cnt = 0, 0
@@ -10209,9 +10682,9 @@ function SC:GetDefaultPepePresetMask(kind)
             cnt = cnt + 1
         end
     end
-    -- Fill remaining slots with any unlocked perks if needed
+    -- Fill remaining slots with unlocked perks (indices 2..21; index 1 is base skin with no perk)
     if cnt < maxSlots then
-        for i = 1, 21 do
+        for i = 2, 21 do
             if HasBit(unlocked, i - 1) and not HasBit(m, i - 1) and cnt < maxSlots then
                 m = m + (2 ^ (i - 1))
                 cnt = cnt + 1
@@ -10293,6 +10766,22 @@ function SC:SetDungeonTier(lvl)
 end
 
 function SC:ToggleMythic()
+    if (type(InCombatLockdown) == "function" and InCombatLockdown())
+       or (type(UnitAffectingCombat) == "function" and UnitAffectingCombat("player")) then
+        SetStatus("|cffff8040Нельзя переключать эпохальный режим в бою.|r")
+        return false
+    end
+    if type(IsInInstance) == "function" and select(1, IsInInstance()) then
+        SetStatus("|cffff8040Выйдите из подземелья для смены эпохального режима.|r")
+        return false
+    end
+    local nRaid = (type(GetNumRaidMembers) == "function" and GetNumRaidMembers()) or 0
+    local nParty = (type(GetNumPartyMembers) == "function" and GetNumPartyMembers()) or 0
+    if (nRaid > 0 and type(IsRaidLeader) == "function" and not IsRaidLeader())
+       or (nRaid == 0 and nParty > 0 and type(IsPartyLeader) == "function" and not IsPartyLeader()) then
+        SetStatus("|cffff8040Переключать эпохальный режим может только лидер группы.|r")
+        return false
+    end
     local nextVal = not SC.dung.mythic
     local ok = true
     if type(SetDungeonDifficulty) == "function" then
@@ -10305,6 +10794,7 @@ function SC:ToggleMythic()
         SetStatus("|cffff8040Не удалось переключить сложность (нужен лидер группы/вне боя).|r")
     end
     NotifyUI()
+    return ok
 end
 
 function SC:ToggleAoELoot()
@@ -10556,10 +11046,11 @@ local function FinishQncForward(ok, ...)
     return nil
 end
 
-local function QNCWrapper(key, ...)
+local function QNCWrapper(...)
     if type(qncOrigMac) ~= "function" or qncOrigMac == QNCWrapper then
         return nil
     end
+    local nArgs = select("#", ...)
     if qncInCall then
         local baseFn = (type(qncFallbackOrig) == "function" and qncFallbackOrig ~= QNCWrapper and qncFallbackOrig ~= qncOrigMac) and qncFallbackOrig or nil
         if baseFn then
@@ -10568,12 +11059,18 @@ local function QNCWrapper(key, ...)
                 _G.IsMacClient = qncExternalRef
                 qncOrigMac = baseFn
             end
-            return baseFn(key, ...)
+            if nArgs == 0 then return baseFn() end
+            return baseFn(...)
         end
         return nil
     end
+    if nArgs == 0 then
+        qncInCall = true
+        return FinishQncForward(pcall(qncOrigMac))
+    end
+    local key = select(1, ...)
     if key == "QNC" then
-        local val = select(1, ...)
+        local val = select(2, ...)
         qncOther = (type(val) == "string") and val or ""
         local db = EnsureSCDB()
         local merged = db.qncEnabled and MergeQNC(qncOther, qncMine) or qncOther
@@ -10586,7 +11083,7 @@ local function QNCWrapper(key, ...)
         return 0
     end
     qncInCall = true
-    return FinishQncForward(pcall(qncOrigMac, key, ...))
+    return FinishQncForward(pcall(qncOrigMac, ...))
 end
 
 function SC:EnsureQNCWrapper()
@@ -10689,6 +11186,9 @@ local function EnsureHUDFrame()
         acc = 0
         SC:UpdateHUDTick()
     end)
+    hf:SetScript("OnHide", function(self)
+        if self.pin then self.pin:Hide() end
+    end)
     hf:Hide()
     hudFrame = hf
     return hf
@@ -10708,9 +11208,11 @@ function SC:SetCustomPinHere()
     local pzSafe = IsFiniteNum(pz) and pz or 0
     local mapId = (type(GetCurrentMapAreaID) == "function") and GetCurrentMapAreaID() or nil
     local instType = (type(IsInInstance) == "function") and select(2, IsInInstance()) or nil
+    local instName = (type(GetInstanceInfo) == "function") and select(1, GetInstanceInfo()) or nil
+    local zoneText = (type(GetRealZoneText) == "function") and GetRealZoneText() or nil
     SC.hud.pin = {
         x = px, y = py, z = pzSafe,
-        mapId = mapId, instType = instType,
+        mapId = mapId, instType = instType, instName = instName, zoneText = zoneText,
         label = (type(GetSubZoneText) == "function" and GetSubZoneText()) or "Метка",
     }
     EnsureSCDB().hudEnabled = true
@@ -10752,7 +11254,8 @@ function SC:UpdateHUDTick()
             if okT and IsFiniteNum(ux) and IsFiniteNum(uy) then
                 tx, ty, tz, label = ux, uy, (IsFiniteNum(uz) and uz or pzSafe), (UnitName("target") or "Цель")
             end
-        else
+        end
+        if not IsFiniteNum(tx) then
             local gFocus = FormatQncGuid("focus")
             if gFocus then
                 local okT, ux, uy, uz = pcall(mac, "QNP", gFocus)
@@ -10803,6 +11306,69 @@ function SC:UpdateHUDVisibility()
     else hf:Hide(); if hf.pin then hf.pin:Hide() end end
 end
 
+function SC:UpdateParagonProgress(lvl, xp, nxt, mx, bp)
+    lvl = tonumber(lvl) or 0
+    xp = tonumber(xp) or 0
+    nxt = tonumber(nxt) or 0
+    local now = (type(GetTime) == "function" and GetTime()) or 0
+    local nk = SC.neck
+    if (nk.sessionStart or 0) == 0 then
+        nk.sessionStart = now > 0 and now or 1
+        nk.prevAbs = xp
+    else
+        local prevLvl = nk.level or 0
+        local prevAbs = nk.prevAbs or xp
+        if lvl > prevLvl then
+            local prevRem = math_max(0, (nk.nextXP or 0) - prevAbs)
+            local extraFull = (lvl - prevLvl > 1 and nxt > 0) and ((lvl - prevLvl - 1) * nxt) or 0
+            nk.gainedXP = (nk.gainedXP or 0) + prevRem + extraFull + xp
+        else
+            local delta = xp - prevAbs
+            if delta > 0 then
+                nk.gainedXP = (nk.gainedXP or 0) + delta
+            end
+        end
+        nk.prevAbs = xp
+    end
+    nk.level = lvl
+    nk.xp = xp
+    nk.nextXP = nxt
+    if mx ~= nil then nk.maxLvl = mx end
+    if bp ~= nil then nk.bonusPct = bp end
+    local hrs = math_max(1 / 3600, (now - (nk.sessionStart or now)) / 3600)
+    nk.ratePerHr = (nk.gainedXP or 0) / hrs
+    nk.etaSec = (nk.ratePerHr > 0 and nxt > xp) and ((nxt - xp) / (nk.ratePerHr / 3600)) or 0
+end
+
+function SC:_RestorePendingMerchantPepe(db)
+    local pend = db and db.pendingMerchRestore
+    local swapMask = (SC.pepe.lastMerchSwap ~= nil) and SC.pepe.lastMerchSwap or (type(pend) == "table" and pend.mask or nil)
+    if swapMask == nil then return false end
+    local wasOff = (SC.pepe.lastMerchSwap ~= nil) and SC.pepe.lastMerchWasOff or (type(pend) == "table" and pend.wasOff or false)
+    if (InCombatLockdown and InCombatLockdown()) or (UnitAffectingCombat and UnitAffectingCombat("player")) then
+        return false
+    end
+    local mf = rawget(_G, "MerchantFrame")
+    if type(mf) == "table" and type(mf.IsShown) == "function" and mf:IsShown() then
+        return false
+    end
+    SC:SyncPepeFromGlobal()
+    if (SC.pepe.mask or 0) == 0 then
+        return false
+    end
+    local prev = SC:SanitizePepeMask(swapMask)
+    SC.pepe.lastMerchSwap = nil
+    SC.pepe.lastMerchWasOff = nil
+    if db then db.pendingMerchRestore = nil end
+    SC:SendPepeQueued("perks:" .. tostring(prev))
+    SC.pepe.sel = prev
+    if wasOff then
+        SC:SendPepeQueued("off")
+        SC.pepe.cur = 0
+    end
+    return true
+end
+
 ---------------------------------------------------------------------------
 -- 6. Event Listener (CHAT_MSG_ADDON + Combat Metrics + Auto-Pepe Merchant)
 ---------------------------------------------------------------------------
@@ -10812,20 +11378,33 @@ ev:RegisterEvent("PLAYER_ENTERING_WORLD")
 ev:RegisterEvent("PLAYER_TARGET_CHANGED")
 ev:RegisterEvent("PLAYER_FOCUS_CHANGED")
 ev:RegisterEvent("PLAYER_REGEN_DISABLED")
+ev:RegisterEvent("PLAYER_REGEN_ENABLED")
 ev:RegisterEvent("MERCHANT_SHOW")
 ev:RegisterEvent("MERCHANT_CLOSED")
 ev:RegisterEvent("CHAT_MSG_ADDON")
 ev:SetScript("OnEvent", function(_, event, a1, a2, a3, a4)
     if event == "PLAYER_LOGIN" then
-        EnsureSCDB()
+        local db = EnsureSCDB()
+        if type(GetDungeonDifficulty) == "function" then
+            SC.dung.mythic = (GetDungeonDifficulty() == 3)
+        end
         SC:RequestAllStates()
         SC:UpdateHUDVisibility()
         SC:RefreshQNCHighlight()
+        SC:_RestorePendingMerchantPepe(db)
     elseif event == "PLAYER_ENTERING_WORLD" then
+        if type(GetDungeonDifficulty) == "function" then
+            SC.dung.mythic = (GetDungeonDifficulty() == 3)
+        end
         if SC.hud and SC.hud.pin then
             local curMap = (type(GetCurrentMapAreaID) == "function") and GetCurrentMapAreaID() or nil
             local curInst = (type(IsInInstance) == "function") and select(2, IsInInstance()) or nil
-            if SC.hud.pin.instType ~= curInst or (curMap ~= nil and SC.hud.pin.mapId ~= nil and curMap ~= SC.hud.pin.mapId) then
+            local curInstName = (type(GetInstanceInfo) == "function") and select(1, GetInstanceInfo()) or nil
+            local curZone = (type(GetRealZoneText) == "function") and GetRealZoneText() or nil
+            if SC.hud.pin.instType ~= curInst
+               or (curInstName and SC.hud.pin.instName and curInstName ~= SC.hud.pin.instName)
+               or (curZone and SC.hud.pin.zoneText and curZone ~= SC.hud.pin.zoneText)
+               or (curMap ~= nil and SC.hud.pin.mapId ~= nil and curMap ~= SC.hud.pin.mapId) then
                 SC:ClearCustomPin()
             end
         end
@@ -10833,31 +11412,27 @@ ev:SetScript("OnEvent", function(_, event, a1, a2, a3, a4)
         SC:RefreshQNCHighlight()
         if hudFrame and hudFrame:IsShown() then SC:UpdateHUDTick() end
     elseif event == "PLAYER_REGEN_DISABLED" then
-        SC.mtr = { active = true, startAt = GetTime(), totalDmg = 0, peakHit = 0, dps = 0, lastHitAt = GetTime() }
+        SC.mtr = { active = true, startAt = GetTime(), totalDmg = 0, peakHit = 0, dps = 0, lastHitAt = GetTime(), lastUiAt = 0 }
+        NotifyUI()
+    elseif event == "PLAYER_REGEN_ENABLED" then
+        SC.mtr.active = false
+        local db = EnsureSCDB()
+        SC:_RestorePendingMerchantPepe(db)
         NotifyUI()
     elseif event == "MERCHANT_SHOW" then
         local db = EnsureSCDB()
+        SC:SyncPepeFromGlobal()
         if db.autoPepeMerchant and not (InCombatLockdown and InCombatLockdown()) and (SC.pepe.mask or 0) > 0 then
             if SC.pepe.lastMerchSwap == nil then
                 SC.pepe.lastMerchSwap = SC.pepe.sel
                 SC.pepe.lastMerchWasOff = ((SC.pepe.cur or 0) == 0)
+                db.pendingMerchRestore = { mask = SC.pepe.sel, wasOff = SC.pepe.lastMerchWasOff }
             end
             SC:ApplyPepePreset("merchant")
         end
     elseif event == "MERCHANT_CLOSED" then
         local db = EnsureSCDB()
-        if db.autoPepeMerchant and SC.pepe.lastMerchSwap ~= nil and not (InCombatLockdown and InCombatLockdown()) then
-            local prev = SC:SanitizePepeMask(SC.pepe.lastMerchSwap)
-            local wasOff = SC.pepe.lastMerchWasOff
-            SC.pepe.lastMerchSwap = nil
-            SC.pepe.lastMerchWasOff = nil
-            SC:SendPepeQueued("perks:" .. tostring(prev))
-            SC.pepe.sel = prev
-            if wasOff then
-                SC:SendPepeQueued("off")
-                SC.pepe.cur = 0
-            end
-        end
+        SC:_RestorePendingMerchantPepe(db)
     elseif event == "CHAT_MSG_ADDON" and type(a1) == "string" then
         if a1 == "ASMSG_PRIMEMTR" then
             local sg, _, amtStr = strsplit("\t", tostring(a2 or ""))
@@ -10876,7 +11451,10 @@ ev:SetScript("OnEvent", function(_, event, a1, a2, a3, a4)
                 SC.mtr.lastHitAt = now
                 local dur = math_max(1, now - SC.mtr.startAt)
                 SC.mtr.dps = SC.mtr.totalDmg / dur
-                NotifyUI()
+                if (now - (SC.mtr.lastUiAt or 0)) >= 0.25 then
+                    SC.mtr.lastUiAt = now
+                    NotifyUI()
+                end
             end
             return
         end
@@ -10900,12 +11478,20 @@ ev:SetScript("OnEvent", function(_, event, a1, a2, a3, a4)
             end
             if f[5] ~= nil then SC.ret.resummon = (f[5] == "1") end
             SC.ret.near = SC.ret.near or {}
+            local prevNearTal = SC.ret.near[2]
             for k = 0, 3 do
                 if f[6 + k] ~= nil then SC.ret.near[k] = (f[6 + k] == "1") end
             end
+            SC.ret.hasNear = (f[8] ~= nil)
             if f[10] ~= nil then SC.ret.knownTal = (f[10] == "1") end
             if f[11] ~= nil then SC.ret.knownKl = (f[11] == "1") end
             SC.ret.loaded = true
+            if prevNearTal ~= SC.ret.near[2] then
+                UpdateAllSecureButtonsMacro()
+                if SC.ret.near[2] then CheckAndMarkTalorian(false) end
+                local ap = rawget(_G, "AttuneParser")
+                if ap and ap.Fire then ap:Fire("TALORIAN_BRIDGE_UPDATED") end
+            end
             NotifyUI()
         elseif a1 == "ASMSG_GOLDVAULT" then
             local kind, val = strsplit("\t", msg)
@@ -10926,6 +11512,7 @@ ev:SetScript("OnEvent", function(_, event, a1, a2, a3, a4)
                 SC.pepe.slots = tonumber(n) or math_min(5, CountBits(SC.pepe.mask))
                 if SC.pepe.cur > 0 then SC.pepe.prevSkin = SC.pepe.cur end
                 SC.pepe.loaded = true
+                SC:_RestorePendingMerchantPepe(EnsureSCDB())
                 NotifyUI()
             end
         elseif a1 == "ASMSG_DUNGEON_LEVEL_INFO_RESPONSE" then
@@ -10965,25 +11552,7 @@ ev:SetScript("OnEvent", function(_, event, a1, a2, a3, a4)
                 lvl = tonumber(l) or 0; xp = tonumber(x) or 0; nxt = tonumber(nx) or 0
                 mx = tonumber(mxx) or 1000; bp = tonumber(bpp) or 0
             end
-            local now = GetTime()
-            if SC.neck.sessionStart == 0 then
-                SC.neck.sessionStart = now
-                SC.neck.prevAbs = xp
-            else
-                local delta = xp - (SC.neck.prevAbs or xp)
-                if delta > 0 then
-                    SC.neck.gainedXP = SC.neck.gainedXP + delta
-                elseif delta < 0 and lvl > (SC.neck.level or 0) then
-                    local prevRem = math_max(0, (SC.neck.nextXP or 0) - (SC.neck.prevAbs or 0))
-                    SC.neck.gainedXP = SC.neck.gainedXP + prevRem + xp
-                end
-                SC.neck.prevAbs = xp
-            end
-            SC.neck.level = lvl; SC.neck.xp = xp; SC.neck.nextXP = nxt
-            SC.neck.maxLvl = mx; SC.neck.bonusPct = bp
-            local hrs = math_max(1 / 3600, (now - SC.neck.sessionStart) / 3600)
-            SC.neck.ratePerHr = SC.neck.gainedXP / hrs
-            SC.neck.etaSec = (SC.neck.ratePerHr > 0 and nxt > xp) and ((nxt - xp) / (SC.neck.ratePerHr / 3600)) or 0
+            SC:UpdateParagonProgress(lvl, xp, nxt, mx, bp)
             NotifyUI()
         end
     end
@@ -11119,14 +11688,25 @@ function TTP.BuildServerCtrlPanel(parent, mainF)
     for i, rk in ipairs(RET_KINDS) do
         local col = (i - 1) % 2
         local row = math_floor((i - 1) / 2)
-        local b = MakeBtn(c1, 8 + col * 135, -232 - row * 22, 131, 20, rk.label .. ": ?", "dark", function()
+        local isSummonable = (rk.kind == 2 or rk.kind == 3)
+        local tipTxt = isSummonable
+            and "ЛКМ: выбрать сторону, с которой следует спутник.\nПКМ: призвать или убрать спутника.\nЗелёный цвет кнопки: спутник сейчас рядом."
+            or "ЛКМ: выбрать сторону, с которой следует спутник.\nЗелёный цвет кнопки: спутник сейчас рядом."
+        local b = MakeBtn(c1, 8 + col * 135, -232 - row * 22, 131, 20, rk.label .. ": ?", "dark", function(_, mouseBtn)
+            if mouseBtn == "RightButton" and isSummonable and TTP.ToggleRetinueCompanion then
+                local ok, errMsg = TTP.ToggleRetinueCompanion(rk.kind)
+                if not ok and errMsg then SetStatus("|cffff8040" .. errMsg .. "|r")
+                elseif ok then SetStatus(rk.label .. ": отправлен запрос призыва/отзыва.") end
+                return
+            end
             SC:CycleRetinueSlot(rk.kind)
-        end, "Позиция спутника: " .. rk.label, "ЛКМ: выбрать сторону, с которой следует спутник (или отключить его призыв).")
+        end, "Спутник: " .. rk.label, tipTxt)
+        if b.RegisterForClicks then b:RegisterForClicks("LeftButtonUp", "RightButtonUp") end
         retBtns[rk.kind] = { btn = b, label = rk.label }
     end
     local retAutoBtn = MakeBtn(c1, 8, -276, 184, 20, "Автопризыв: ?", "dark", function()
         SC:ToggleRetResummon()
-    end, "Автоматический призыв", "Повторно призывает выбранных спутников после входа в мир или смены зоны.")
+    end, "Автоматический призыв", "Включает серверный автовозврат Талориана и Кладбоши при смене локации, а также безопасный автопризыв в TalorianTP (с проверкой КД и без спама).")
     MakeBtn(c1, 196, -276, 78, 20, "Сброс", "dark", function() SC:ResetRetinue() end,
         "Сбросить свиту", "Убирает всех дополнительных спутников в стандартное состояние.")
 
@@ -11329,6 +11909,8 @@ function TTP.BuildServerCtrlPanel(parent, mainF)
 
         for k, entry in pairs(retBtns) do
             local sIdx = SC.ret.slots[k] or 0
+            local isNear = SC.ret.near and SC.ret.near[k] == true
+            PS.PaintBtn(entry.btn, isNear and "green" or "dark")
             entry.btn.txt:SetText(entry.label .. ": " .. (RET_SLOTS[sIdx] or "?"))
         end
         PS.PaintBtn(retAutoBtn, SC.ret.resummon and "green" or "dark")
@@ -11369,14 +11951,8 @@ function TTP.BuildServerCtrlPanel(parent, mainF)
         local sd = rawget(_G, "serverData")
         if type(sd) == "table" and ((tonumber(sd.level) or 0) > 0 or (tonumber(sd.expMax) or 0) > 0) then
             local sl, sx, sn = tonumber(sd.level) or 0, tonumber(sd.experience) or 0, tonumber(sd.expMax) or 0
-            if (nk.sessionStart or 0) == 0 then
-                nk.sessionStart = GetTime and GetTime() or 1
-                nk.prevAbs = sx
-            end
-            if sl > (nk.level or 0) or (sl == (nk.level or 0) and sx > (nk.xp or 0)) then
-                nk.level = sl
-                nk.xp = sx
-                nk.nextXP = sn
+            if (nk.sessionStart or 0) == 0 or sl > (nk.level or 0) or (sl == (nk.level or 0) and sx > (nk.xp or 0)) then
+                SC:UpdateParagonProgress(sl, sx, sn)
             end
         end
         mtrTxt:SetText(string.format(
@@ -11513,17 +12089,37 @@ do
         return b
     end
 
-    local function DeferCall(delay, fn)
-        local t, f = 0, CreateFrame("Frame")
-        f:SetScript("OnUpdate", function(self, el)
-            t = t + (el or 0)
-            if t >= delay then
-                self:SetScript("OnUpdate", nil)
-                self:Hide()
-                pcall(fn)
+    TTP._verTimerQueue = TTP._verTimerQueue or {}
+    TTP._verTimerFrame = TTP._verTimerFrame or CreateFrame("Frame")
+    TTP._verTimerFrame:Hide()
+    TTP._verTimerFrame:SetScript("OnUpdate", function(self, el)
+        local dt = (type(el) == "number" and el > 0) and el or 0.05
+        local q = TTP._verTimerQueue
+        local i = 1
+        while i <= #q do
+            local item = q[i]
+            item.rem = item.rem - dt
+            if item.rem <= 0 then
+                table.remove(q, i)
+                pcall(item.fn)
+            else
+                i = i + 1
             end
-        end)
-        f:Show()
+        end
+        if #q == 0 then self:Hide() end
+    end)
+
+    local function DeferCall(delay, fn, key)
+        local q = TTP._verTimerQueue
+        if key then
+            for i = #q, 1, -1 do
+                if q[i].key == key then
+                    table.remove(q, i)
+                end
+            end
+        end
+        q[#q + 1] = { rem = tonumber(delay) or 0, fn = fn, key = key }
+        TTP._verTimerFrame:Show()
     end
 
     local function ParseVersion(v)
@@ -11630,8 +12226,20 @@ do
             eb:SetScript("OnEnterPressed", function(self)
                 if self.HighlightText then self:HighlightText() end
             end)
-            eb:SetScript("OnEditFocusGained", function(self)
-                if self.HighlightText then self:HighlightText() end
+            if eb.HookScript then
+                eb:HookScript("OnEditFocusGained", function(self)
+                    if self.HighlightText then self:HighlightText() end
+                end)
+            else
+                eb:SetScript("OnEditFocusGained", function(self)
+                    if self.HighlightText then self:HighlightText() end
+                end)
+            end
+            eb:SetScript("OnTextChanged", function(self)
+                if self.GetText and self:GetText() ~= url then
+                    self:SetText(url)
+                    if self.HighlightText then self:HighlightText() end
+                end
             end)
             eb:SetScript("OnChar", function(self)
                 self:SetText(url)
@@ -11811,6 +12419,9 @@ do
                     TTP:ShowUpdatePrompt(remoteBestVer, false)
                 end
             end
+        elseif kind == "V" and cmp >= 0 and dist and dist ~= "" and dist ~= "WHISPER" then
+            -- Another peer already broadcasted >= our version on this channel: suppress duplicate replies
+            lastReplyAt[dist] = GetTime()
         elseif kind == "Q" and cmp < 0 and dist and dist ~= "" and dist ~= "WHISPER" then
             local now = GetTime()
             if not lastReplyAt[dist] or (now - lastReplyAt[dist]) >= REPLY_COOLDOWN then
@@ -11823,18 +12434,24 @@ do
     end
 
     local verEv = CreateFrame("Frame")
+    verEv:RegisterEvent("PLAYER_LOGIN")
     verEv:RegisterEvent("CHAT_MSG_ADDON")
     verEv:RegisterEvent("PLAYER_ENTERING_WORLD")
     verEv:RegisterEvent("PARTY_MEMBERS_CHANGED")
     verEv:RegisterEvent("RAID_ROSTER_UPDATE")
     verEv:RegisterEvent("PLAYER_REGEN_ENABLED")
     verEv:SetScript("OnEvent", function(_, event, a1, a2, a3, a4)
-        if event == "CHAT_MSG_ADDON" then
+        if event == "PLAYER_LOGIN" then
+            local db = EnsureUpdateDB()
+            if type(db.lastSeenRemoteVer) == "string" and TTP:CompareVersions(db.lastSeenRemoteVer, TTP.VERSION) > 0 then
+                remoteBestVer = db.lastSeenRemoteVer
+            end
+        elseif event == "CHAT_MSG_ADDON" then
             OnVersionAddonMessage(a1, a2, a3, a4)
         elseif event == "PLAYER_ENTERING_WORLD" then
-            DeferCall(4.5, function() TTP:CheckForUpdates(false) end)
+            DeferCall(4.5, function() TTP:CheckForUpdates(false) end, "pew")
         elseif event == "PARTY_MEMBERS_CHANGED" or event == "RAID_ROSTER_UPDATE" then
-            DeferCall(2.0, function() TTP:CheckForUpdates(false) end)
+            DeferCall(2.0, function() TTP:CheckForUpdates(false) end, "group")
         elseif event == "PLAYER_REGEN_ENABLED" then
             if pendingPrompt and remoteBestVer and promptedDay ~= TTP:GetUpdateTodayKey() and not TTP:IsUpdateDismissedToday() then
                 TTP:ShowUpdatePrompt(remoteBestVer, false)
