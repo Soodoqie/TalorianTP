@@ -1,5 +1,16 @@
 # История изменений TalorianTP
 
+## [v4.4.0] - 2026-12-06
+
+- **Модульная архитектура, полный аудит стабильности и глубокий рефакторинг UI:**
+  - **Разделение на отдельные модули:** монолитный код вынесен в `TalorianTP_Skin.lua`, `TalorianTP_Analysis.lua` и `TalorianTP_ServerHub.lua` (полная автономность без `AttuneParser`, строгий запас по лимитам Lua 5.1: `95 / 195` локалов).
+  - **Защита от combat taint и стабильность (`TalorianTP.lua`, `TalorianTP_ServerHub.lua`, `TalorianTP_Analysis.lua`):**
+    - Разделены `TalorianTP.IsCombatLocked()` (строго `InCombatLockdown()` для `SecureActionButtonTemplate`, `ApplyBlockLayout`, `SwitchTab`, `RefreshButtons` и корректного сброса отложенных операций на `PLAYER_REGEN_ENABLED`, даже если `UnitAffectingCombat` отстаёт на 1 кадр) и `TalorianTP.IsInCombat()` (для автопризыва и переключений).
+    - Исправлен вызов `mainUI:RefreshButtons()` при создании/удалении макросов с карточек (`+M`), троттлинг двойного клика `/cast` в `UpdateSecureBtnMacro`, обработка `(ev, ctx)` в `OnForgeViewUpdated` (`TRADE`), защита `StyleInput`/`AttachScroll` от дублирования фонов и прокрутки при `delta == 0`.
+  - **Глубокий рефакторинг чистоты кода:**
+    - Главное окно `InitTalorianUI` (`1 732` → `50` строк) разбито на модульные секции `UI.*` (`BuildHeader`, `BuildModeBar`, `BuildDiffBar`, `BuildTabsAndEraBars`, `BuildDestCard`/`BuildCardGrid`, `AttachLayoutAndRefresh`, `BuildStatusBar`) с дедупликацией панелей эр, сложностей, подсветки и переключения вкладок.
+    - Вынесены общие хелперы `PS.MakeText`, `TalorianTP.Chat`/`TalorianTP.Print`, `SetupFloatingFrame`, `Utf8CharLen`, `TalorianTP:ToggleEnabled()` и переиспользуемые константы `PS.BD_*` (`0` инлайн-`SetBackdrop`).
+
 ## [v4.3.15] - 2026-12-05
 
 - **Крупный пакет багфиксов по итогам полного аудита, стабильность спутников и защита от combat taint (`TalorianTP.lua`):**

@@ -27,20 +27,22 @@ jobs:
           assert not toc.startswith(b"\xef\xbb\xbf"), "BOM in TalorianTP.toc"
           toc_txt = toc.decode("utf-8")
           assert "Bindings.xml" not in toc_txt, "Bindings.xml must not be listed in .toc"
-          for fn in ("TalorianTP.lua", "TalorianLootDB.lua"):
+          toc_lua = [l.strip() for l in toc_txt.splitlines() if l.strip() and not l.strip().startswith("#") and l.strip().endswith(".lua")]
+          assert toc_lua, "No .lua files listed in TalorianTP.toc"
+          for fn in toc_lua:
               raw = open(fn, "rb").read()
               assert not raw.startswith(b"\xef\xbb\xbf"), f"BOM in {fn}"
               txt = raw.decode("utf-8")
               assert "C_Timer" not in txt, f"C_Timer found in {fn}"
               assert ":SetShown(" not in txt, f":SetShown( found in {fn}"
-          print("TalorianTP static sanity check passed")
+          print(f"TalorianTP static sanity check passed ({len(toc_lua)} lua files)")
           PY
 
       - name: Package TalorianTP addon zip
         run: |
           TAG="${GITHUB_REF_NAME}"
           mkdir -p "dist/TalorianTP"
-          cp TalorianTP.toc TalorianTP.lua TalorianLootDB.lua Bindings.xml "dist/TalorianTP/"
+          cp TalorianTP.toc *.lua Bindings.xml "dist/TalorianTP/"
           (cd dist && zip -r "TalorianTP-${TAG}.zip" TalorianTP)
 
       - name: Upload asset to GitHub Release
