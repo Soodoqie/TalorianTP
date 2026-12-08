@@ -891,6 +891,12 @@ do
                     or (stFilter == "need" and stCat ~= "done")
                     or (stFilter == "owned" and owned[eid] ~= nil)
                     or (stCat == stFilter)
+                if keep and gNm and type(_G.CustomAttuneItemStatus) == "function" then
+                    local oks, _, cant, _, attun = pcall(_G.CustomAttuneItemStatus, eid, 0, 0)
+                    if oks and (cant == true or attun == false) then
+                        keep = false
+                    end
+                end
                 if keep and (not qNorm or TalorianTP_Norm(nm):find(qNorm, 1, true)) then
                     table.insert(items, {
                         id = eid, name = nm, ilvl = (info and info.ilvl) or gIl or 0, quality = gQ or 4,
@@ -1025,6 +1031,7 @@ do
         return items, za
     end
 
+    local RefreshExplorerAll
     local function RefreshExplorerItems()
         if not analysisFrame or not analysisFrame:IsShown() then return end
         local f = analysisFrame
@@ -1040,6 +1047,14 @@ do
         local items, za = {}, nil
         if sel then
             items, za = CollectZoneItems(sel.dest)
+            local ap = rawget(_G, "AttuneParser")
+            if ap and type(ap.WarmZoneUncachedStubs) == "function" and sel.dest and sel.dest.attune then
+                ap:WarmZoneUncachedStubs(sel.dest.attune, function()
+                    if analysisFrame and analysisFrame:IsShown() then
+                        RefreshExplorerAll(false)
+                    end
+                end)
+            end
         end
         expState.items = items
         expState.selMeta = sel
@@ -1231,7 +1246,7 @@ do
         end
     end
 
-    local function RefreshExplorerAll(rescanOwned)
+    RefreshExplorerAll = function(rescanOwned)
         if not analysisFrame or not analysisFrame:IsShown() then return end
         local f = analysisFrame
         if rescanOwned ~= false then
@@ -1839,6 +1854,18 @@ do
                     pcall(GameTooltip.SetHyperlink, GameTooltip, it.link)
                 end
                 GameTooltip:Show()
+                if ap and type(ap.CanHeroAbsorb) == "function" and not ap:CanHeroAbsorb(it.id, it.link) then
+                    if type(ap.InvalidateZoneCache) == "function" and self.zoneDest and self.zoneDest.attune then
+                        ap:InvalidateZoneCache(self.zoneDest.attune)
+                    end
+                    if type(ap.After) == "function" then
+                        ap.After(0.15, function()
+                            if analysisFrame and analysisFrame:IsShown() then
+                                RefreshExplorerAll(false)
+                            end
+                        end, "ttp_exp_prune")
+                    end
+                end
             end)
             r:SetScript("OnLeave", function()
                 GameTooltip:Hide()
