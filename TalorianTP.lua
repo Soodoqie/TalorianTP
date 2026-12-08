@@ -1,5 +1,5 @@
 --[[
-    TalorianTP v4.4.1 (WoW Prime)
+    TalorianTP v4.4.2 (WoW Prime)
     Автоматический телепорт и помощник спутника Талориана.
     Полная поддержка кириллицы UTF-8, навигации по госсип-меню WoW Prime,
     модульной настройки блоков UI, базы предметов TalorianLootDB и интеграции с AttuneParser.
@@ -55,9 +55,11 @@ function TalorianTP.IsServerAddonMsg(dist, sender)
 end
 TalorianTP_DB = TalorianTP_DB or {}
 
-local TALORIAN_VERSION = "4.4.1"
+local TALORIAN_VERSION = "4.4.2"
 TalorianTP.VERSION = TALORIAN_VERSION
-TalorianTP.GITHUB_URL = "https://github.com/Soodoqie/TalorianTP"
+TalorianTP.GITHUB_URL = "https://github.com/Soodoqie/TalorianTP/releases/latest"
+TalorianTP.RELEASES_URL = TalorianTP.GITHUB_URL
+TalorianTP.TELEGRAM_URL = "https://t.me/sodooqie"
 local MAIN_W = 896
 local ADDON_PREFIX = "|cff38bdf8[Talorian]|r "
 
@@ -2672,9 +2674,9 @@ do
 
         local ghLabel = PS.MakeText(creditsBox, "R", 11, "GameFontDisableSmall")
         ghLabel:SetPoint("TOPLEFT", 12, -172)
-        ghLabel:SetText("Ссылка на аддон (GitHub, Ctrl+C):")
+        ghLabel:SetText("Последний релиз (GitHub, Ctrl+C):")
 
-        local ghUrl = tostring(TalorianTP.GITHUB_URL or "https://github.com/Soodoqie/TalorianTP")
+        local ghUrl = tostring(TalorianTP.RELEASES_URL or TalorianTP.GITHUB_URL or "https://github.com/Soodoqie/TalorianTP/releases/latest")
         local ghEdit = CreateFrame("EditBox", "TalorianGithubLinkEditBox", creditsBox)
         ghEdit:SetSize(298, 22)
         ghEdit:SetPoint("TOPLEFT", 12, -188)
@@ -2705,7 +2707,7 @@ do
             if type(TalorianTP.ShowGithubLinkDialog) == "function" then
                 TalorianTP:ShowGithubLinkDialog(rem)
             end
-        end, "Открывает отдельное окно с выделенной ссылкой на страницу аддона на GitHub (Ctrl+C).")
+        end, "Открывает отдельное окно с выделенной ссылкой на последний билд аддона на GitHub (Ctrl+C).")
 
         local ghHint = PS.MakeText(creditsBox, "R", 10.5, "GameFontDisableSmall")
         ghHint:SetPoint("TOPLEFT", 12, -216)

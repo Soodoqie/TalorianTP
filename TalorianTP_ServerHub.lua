@@ -1891,10 +1891,11 @@ do
                 end
                 local rem = (type(TalorianTP.GetAvailableUpdateVersion) == "function") and TalorianTP:GetAvailableUpdateVersion() or nil
                 TTP.Chat(string.format(
-                    "|cff38bdf8[Talorian]|r Версия: |cffffffffv%s|r%s | GitHub: |cff38bdf8%s|r",
+                    "|cff38bdf8[Talorian]|r Версия: |cffffffffv%s|r%s | Последний релиз: |cff38bdf8%s|r | По багам (TG): |cff38bdf8%s|r",
                     tostring(TalorianTP.VERSION),
                     rem and (" (|cff40ff40доступна v" .. tostring(rem) .. "|r)") or " (актуально)",
-                    tostring(TalorianTP.GITHUB_URL or "https://github.com/Soodoqie/TalorianTP")
+                    tostring(TalorianTP.RELEASES_URL or TalorianTP.GITHUB_URL or "https://github.com/Soodoqie/TalorianTP/releases/latest"),
+                    tostring(TalorianTP.TELEGRAM_URL or "https://t.me/sodooqie")
                 ))
                 if rem and type(TalorianTP.ShowUpdatePrompt) == "function" then
                     TalorianTP:ShowUpdatePrompt(rem, true)
@@ -2065,9 +2066,9 @@ do
     end
 
     function TTP:ShowGithubLinkDialog(remoteVer)
-        local url = tostring(TTP.GITHUB_URL or "https://github.com/Soodoqie/TalorianTP")
+        local url = tostring(TTP.RELEASES_URL or TTP.GITHUB_URL or "https://github.com/Soodoqie/TalorianTP/releases/latest")
         if not linkFrame then
-            local f = CreateHubDialog("TalorianLinkDialogFrame", 436, 162, -40, "|cffffd200Ссылка на " .. ADDON_TITLE .. " (GitHub)|r")
+            local f = CreateHubDialog("TalorianLinkDialogFrame", 496, 166, -40, "|cffffd200Последний релиз " .. ADDON_TITLE .. " (GitHub)|r")
 
             f.sub = PS.MakeText(f, "R", 11.5)
             f.sub:SetPoint("TOPLEFT", f, "TOPLEFT", 16, -52)
@@ -2075,11 +2076,11 @@ do
             f.sub:SetJustifyH("LEFT")
 
             local eb = CreateFrame("EditBox", "TalorianLinkDialogEditBox", f)
-            eb:SetSize(404, 26)
+            eb:SetSize(464, 26)
             eb:SetPoint("TOPLEFT", f, "TOPLEFT", 16, -84)
             if PS.StyleInput then PS.StyleInput(eb) else PS.StyleBox(eb, 0.65) end
             PS.WireEditBox(eb)
-            PS.ApplyFont(eb, "B", 12)
+            PS.ApplyFont(eb, "B", 11.5)
             if eb.SetTextInsets then eb:SetTextInsets(8, 8, 0, 0) end
             eb:SetText(url)
             eb:SetScript("OnEscapePressed", function(self)
@@ -2131,11 +2132,11 @@ do
         local rVer = remoteVer or TTP:GetAvailableUpdateVersion()
         if rVer then
             linkFrame.sub:SetText(string.format(
-                "Доступна версия |cff4ade80v%s|r (у вас v%s). Нажмите |cffffd200Ctrl+C|r, чтобы скопировать ссылку:",
+                "Доступна версия |cff4ade80v%s|r (у вас v%s). Нажмите |cffffd200Ctrl+C|r, чтобы скопировать ссылку на последний релиз:",
                 tostring(rVer), tostring(TTP.VERSION)
             ))
         else
-            linkFrame.sub:SetText("Нажмите |cffffd200Ctrl+C|r, чтобы скопировать ссылку на страницу аддона на GitHub:")
+            linkFrame.sub:SetText("Нажмите |cffffd200Ctrl+C|r, чтобы скопировать ссылку на последний релиз на GitHub:")
         end
         linkFrame.editBox:SetText(url)
         linkFrame:Show()
@@ -2191,7 +2192,7 @@ do
 
         promptFrame._remoteVer = rVer
         promptFrame.body:SetText(string.format(
-            "Обнаружена более новая версия аддона %s!\nТекущая: |cff94a3b8v%s|r   ->   Новая: |cff4ade80v%s|r\n\nОткрыть окно с копируемой ссылкой на GitHub?",
+            "Обнаружена более новая версия аддона %s!\nТекущая: |cff94a3b8v%s|r   ->   Новая: |cff4ade80v%s|r\n\nОткрыть окно с копируемой ссылкой на последний релиз?",
             ADDON_TITLE, tostring(TTP.VERSION), tostring(rVer)
         ))
         promptFrame:Show()
