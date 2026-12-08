@@ -1,5 +1,13 @@
 # История изменений TalorianTP
 
+## [v4.4.3] - 2026-12-08
+
+- **Устранение залпа серверных запросов при входе и `/reload` (`TalorianTP_ServerHub.lua`):**
+  - В `SC:RequestAllStates()` все 6 стартовых запросов состояния (`ACMSG_BANK_LIST`, `ACMSG_PXP_GET`, `ACMSG_PEPE_STATE`, `ACMSG_SETFORGE_STATE`, `ACMSG_MYTHIC_STATE`, `ACMSG_AUTOREFILL_STATE`) переведены на последовательную очередь `stateSyncQueue` с интервалом `0.36с` (приоритет ниже очереди Пепе и переключения билдов).
+  - `SendAddonWhisp` / `SendSrv` синхронизированы с общим маркером `AttuneParser._lastAddonWhispAt` и окном приоритета `AttuneParser._whisperHoldUntil`, что устраняет конфликты с серверным антифлудом `250 мс` и ~30-секундные задержки загрузки Paragon после `/reload`.
+- **Защита от multi-return в `SC:CaptureBuildPreset` (`TalorianTP_ServerHub.lua`):**
+  - Вызовы `C_Talent.GetActiveTalentGroup()`, `GetActiveTalentGroup()` и `C_Talent.GetSelectedCurrency()` обёрнуты в `tonumber((...))` для защиты от ловушки Lua 5.1 `tonumber(val, base)` при нескольких возвращаемых значениях.
+
 ## [v4.4.2] - 2026-12-08
 
 - **Прямая копируемая ссылка на последний релиз (`TalorianTP.lua`, `TalorianTP_ServerHub.lua`):**

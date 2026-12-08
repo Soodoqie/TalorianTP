@@ -17,14 +17,22 @@ local tonumber, tostring, pairs, ipairs = tonumber, tostring, pairs, ipairs
 
 local IsServerAddonMsg = TTP.IsServerAddonMsg
 
+local function TouchGlobalWhispAt()
+    if type(GetTime) ~= "function" then return end
+    local ap = rawget(_G, "AttuneParser")
+    if type(ap) == "table" then ap._lastAddonWhispAt = GetTime() end
+end
+
 local function SendAddonWhisp(prefix, body)
     if type(SendAddonMessage) ~= "function" then return false end
     local me = type(UnitName) == "function" and UnitName("player")
     if not me or me == "" then return false end
+    TouchGlobalWhispAt()
     return pcall(SendAddonMessage, prefix, body or "", "WHISPER", me)
 end
 
 local function SendSrv(prefix, body)
+    TouchGlobalWhispAt()
     if type(SendServerMessage) == "function" then
         if body ~= nil then
             return pcall(SendServerMessage, prefix, tostring(body))
@@ -287,17 +295,27 @@ local function RunNextBuildStep()
     end
 end
 
+local stateSyncQueue, stateSyncLast = {}, 0
+
 queueDriver:Hide()
 queueDriver:SetScript("OnUpdate", function(self)
     local now = GetTime()
     if #pepeQueue > 0 and (now - pepeLastSend) >= 0.36 then
         local b = table.remove(pepeQueue, 1)
         DispatchPepeBody(b)
-    end
-    if buildRunning and #buildQueue > 0 and (now - buildLastSend) >= 0.28 then
+    elseif buildRunning and #buildQueue > 0 and (now - buildLastSend) >= 0.28 then
         RunNextBuildStep()
+    elseif #stateSyncQueue > 0 and (now - stateSyncLast) >= 0.36 then
+        local ap = rawget(_G, "AttuneParser")
+        local lastG = (type(ap) == "table" and tonumber(ap._lastAddonWhispAt)) or 0
+        local holdG = (type(ap) == "table" and tonumber(ap._whisperHoldUntil)) or 0
+        if now >= holdG and (now - lastG) >= 0.32 then
+            local job = table.remove(stateSyncQueue, 1)
+            stateSyncLast = now
+            if type(job) == "function" then pcall(job) end
+        end
     end
-    if #pepeQueue == 0 and (not buildRunning or #buildQueue == 0) then
+    if #stateSyncQueue == 0 and #pepeQueue == 0 and (not buildRunning or #buildQueue == 0) then
         self:Hide()
     end
 end)
@@ -325,12 +343,18 @@ function SC:RequestAllStates(force)
     end
     SC._lastReqAllAt = now
     if TTP._comp then TTP._comp.retLastReqAt = now end
-    SendSrv("ACMSG_TALORIAN", "get")
-    SendAddonWhisp("ACMSG_PRIMERET", "get")
-    SendAddonWhisp("ACMSG_GOLDVAULT", "get")
-    SC:SendPepeQueued("req")
-    SendAddonWhisp("ACMSG_DUNGEON_LEVEL_INFO_REQUEST", "")
-    SendAddonWhisp("ACMSG_AOE_LOOT_TOGGLE", "")
+    -- Pace all 6 login queries via queueDriver (0.36s gap) so we never burst whispers
+    -- into the server's 250ms anti-flood and drop FrameXML syncs like Paragon/SlotSockets.
+    stateSyncQueue = {
+        function() SendSrv("ACMSG_TALORIAN", "get") end,
+        function() SendAddonWhisp("ACMSG_PRIMERET", "get") end,
+        function() SendAddonWhisp("ACMSG_GOLDVAULT", "get") end,
+        function() SC:SendPepeQueued("req") end,
+        function() SendAddonWhisp("ACMSG_DUNGEON_LEVEL_INFO_REQUEST", "") end,
+        function() SendAddonWhisp("ACMSG_AOE_LOOT_TOGGLE", "") end,
+    }
+    stateSyncLast = now
+    queueDriver:Show()
     SC:SyncPepeFromGlobal()
     return true
 end
@@ -635,13 +659,13 @@ function SC:CaptureBuildPreset(idx, customName)
     local specGroup = 1
     local ct = rawget(_G, "C_Talent")
     if type(ct) == "table" and type(ct.GetActiveTalentGroup) == "function" then
-        specGroup = tonumber(ct.GetActiveTalentGroup()) or 1
+        specGroup = tonumber((ct.GetActiveTalentGroup())) or 1
     elseif type(GetActiveTalentGroup) == "function" then
-        specGroup = tonumber(GetActiveTalentGroup()) or 1
+        specGroup = tonumber((GetActiveTalentGroup())) or 1
     end
     local currencyIdx = -1
     if specGroup > 2 and type(ct) == "table" and type(ct.GetSelectedCurrency) == "function" then
-        local c = tonumber(ct.GetSelectedCurrency())
+        local c = tonumber((ct.GetSelectedCurrency()))
         if c and c > 0 then currencyIdx = c - 1 else currencyIdx = 0 end
     end
 
