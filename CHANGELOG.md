@@ -1,5 +1,9 @@
 # История изменений TalorianTP
 
+## [v4.4.4] - 2026-12-11
+
+- **Устранён риск taint при двойном прыжке Пепе (`TalorianTP_ServerHub.lua`):** `ACMSG_PEPE` теперь отправляется напрямую через аддон-шепот, без вызова внутренней `PrimePepe.Send()` из FrameXML `custom_pepe.lua`.
+
 ## [v4.4.3] - 2026-12-08
 
 - **Устранение залпа серверных запросов при входе и `/reload` (`TalorianTP_ServerHub.lua`):**

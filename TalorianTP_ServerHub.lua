@@ -252,11 +252,8 @@ local buildQueue, buildLastSend, buildRunning = {}, 0, false
 
 local function DispatchPepeBody(body)
     pepeLastSend = GetTime()
-    local pp = rawget(_G, "PrimePepe")
-    if type(pp) == "table" and type(pp.Send) == "function" then
-        pcall(pp.Send, body)
-        return true
-    end
+    -- Send directly via addon whisper instead of calling FrameXML PrimePepe.Send,
+    -- avoiding any insecure execution taint inside custom_pepe.lua (double-jump handlers).
     return SendAddonWhisp("ACMSG_PEPE", body)
 end
 
