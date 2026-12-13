@@ -1,5 +1,15 @@
 # История изменений TalorianTP
 
+## [v4.5.0] - 2026-12-13
+
+- **Интеграция с `AttuneParser` как единым источником данных (`TalorianTP.toc`, `TalorianTP.lua`, `TalorianTP_Analysis.lua`, `TalorianTP_Skin.lua`):**
+  - Добавлена жёсткая зависимость `Dependencies: AttuneParser`, удалён дублирующий файл базы `TalorianLootDB.lua`, дублирующие парсеры заменены вызовами API `AttuneParser`.
+- **Кэширование и снижение нагрузки при `/reload` и переключении локаций (`TalorianTP.lua`, `TalorianTP_Analysis.lua`):**
+  - Внедрены кэш-эпохи (`_zoneEpoch`, `_ownedEpoch`, `_dataEpoch`) и персистентный снапшот `TalorianTP_DB.zoneCache` (`GetZoneAnalysisCached`) с мемоизацией тяжёлых расчётов и точечным `RefreshButtons(true)`.
+  - Оптимизированы стартовая синхронизация зоны и фоновый `OnUpdate` (`0.25с` в простое).
+- **Синхронизация с сервером (`TalorianTP_ServerHub.lua`):**
+  - Разнесены интервалы `pepeQueue` / `stateSyncQueue`, добавлена дедупликация `ACMSG_PRIMERET`.
+
 ## [v4.4.4] - 2026-12-11
 
 - **Устранён риск taint при двойном прыжке Пепе (`TalorianTP_ServerHub.lua`):** `ACMSG_PEPE` теперь отправляется напрямую через аддон-шепот, без вызова внутренней `PrimePepe.Send()` из FrameXML `custom_pepe.lua`.

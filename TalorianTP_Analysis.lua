@@ -1,7 +1,8 @@
--- TalorianTP_Analysis.lua - Модуль анализа поглощения/ковки, окно "Атлас и Топ" и панель ковки у аукциона
+-- TalorianTP_Analysis.lua - Модуль анализа поглощения/ковки и окно "Атлас и Топ" (на базе AttuneParser)
+local AP = rawget(_G, "AttuneParser")
 local TTP = rawget(_G, "TalorianTP")
 local NS = TTP and TTP._ns
-if not NS then return end
+if not (AP and NS) then return end
 
 local ADDON_PREFIX = NS.ADDON_PREFIX
 local RAID_DESTS = NS.RAID_DESTS
@@ -10,14 +11,14 @@ local DUNGEONS_TBC = NS.DUNGEONS_TBC
 local DUNGEONS_VANILLA = NS.DUNGEONS_VANILLA
 local PS = NS.PS
 local FindDestByName = NS.FindDestByName
-local FormatStatValue = NS.FormatStatValue
+local FormatStatValue = AP.FormatStatValue
 local IsInstanceLocked = NS.IsInstanceLocked
-local RaiseFrameFront = NS.RaiseFrameFront
-local RegisterSpecialFrame = NS.RegisterSpecialFrame
-local ResolveIcon = NS.ResolveIcon
+local RaiseFrameFront = AP.RaiseFrameFront
+local RegisterSpecialFrame = AP.RegisterSpecialFrame
+local ResolveIcon = AP.ResolveIcon
 local ShowDestTooltip = NS.ShowDestTooltip
-local TalorianTP_Norm = NS.TalorianTP_Norm
-local Utf8CropChars = NS.Utf8CropChars
+local TalorianTP_Norm = AP.NormWords
+local Utf8CropChars = AP.Utf8CropChars
 
 ---------------------------------------------------------------------------
 -- Модуль анализа поглощенных предметов и ковки
@@ -59,84 +60,6 @@ function TalorianTP_GetItemForgeInfo(itemId)
     return itemForgeCache[tonumber(itemId)]
 end
 
--- Таблица сопоставления MapID подземелий/рейдов -> ZoneID AttuneAtlas (для записей AAS, где z=0 и указан mp)
-local MAP_TO_ATTUNE_ZONE = {
-    [33]  = 209,  -- Крепость Темного Клыка
-    [34]  = 717,  -- Тюрьма
-    [36]  = 1581, -- Мертвые копи
-    [43]  = 718,  -- Пещеры Стенаний
-    [47]  = 491,  -- Лабиринты Иглошкурых
-    [48]  = 719,  -- Непроглядная Пучина
-    [70]  = 1337, -- Ульдаман
-    [90]  = 721,  -- Гномреган
-    [109] = 1417, -- Затонувший храм
-    [129] = 722,  -- Курганы Иглошкурых
-    [189] = 796,  -- Монастырь Алого ордена
-    [209] = 1176, -- Зул'Фаррак
-    [229] = 1583, -- Пик Черной горы
-    [230] = 1584, -- Глубины Черной горы
-    [249] = 2159, -- Логово Ониксии
-    [269] = 2366, -- Черные топи
-    [289] = 2057, -- Некроситет
-    [309] = 1977, -- Зул'Гуруб
-    [329] = 2017, -- Стратхольм
-    [349] = 2100, -- Мародон
-    [389] = 2437, -- Огненная пропасть
-    [409] = 2717, -- Огненные Недра
-    [429] = 2557, -- Забытый Город
-    [469] = 2677, -- Логово Крыла Тьмы
-    [509] = 3429, -- Руины Ан'Киража
-    [531] = 3428, -- Храм Ан'Киража
-    [532] = 3457, -- Каражан
-    [533] = 3456, -- Наксрамас
-    [534] = 3606, -- Вершина Хиджала
-    [540] = 3714, -- Разрушенные залы
-    [542] = 3713, -- Кузня Крови
-    [543] = 3562, -- Бастионы Адского Пламени
-    [544] = 3836, -- Логово Магтеридона
-    [545] = 3715, -- Паровое подземелье
-    [546] = 3716, -- Нижетопь
-    [547] = 3717, -- Узилище
-    [548] = 3607, -- Змеиное святилище
-    [550] = 3845, -- Око (Крепость Бурь)
-    [552] = 3848, -- Аркатрац
-    [553] = 3847, -- Ботаника
-    [554] = 3849, -- Механар
-    [555] = 3789, -- Темный лабиринт
-    [556] = 3791, -- Сетеккские залы
-    [557] = 3792, -- Гробницы Маны
-    [558] = 3790, -- Аукенайские гробницы
-    [560] = 2367, -- Старые предгорья Хилсбрада
-    [564] = 3959, -- Черный храм
-    [565] = 3923, -- Логово Груула
-    [568] = 3805, -- Зул'Аман
-    [574] = 206,  -- Крепость Утгард
-    [575] = 1196, -- Вершина Утгард
-    [576] = 4265, -- Нексус
-    [578] = 4228, -- Окулус
-    [580] = 4075, -- Плато Солнечного Колодца
-    [585] = 4131, -- Терраса Магистров
-    [595] = 4100, -- Очищение Стратхольма
-    [599] = 4264, -- Чертоги Камня
-    [600] = 4196, -- Драк'Тарон
-    [601] = 4277, -- Азжол-Неруб
-    [602] = 4272, -- Залы Молний
-    [603] = 4273, -- Ульдуар
-    [604] = 4416, -- Гундрак
-    [608] = 4415, -- Аметистовая крепость
-    [615] = 4493, -- Обсидиановое святилище
-    [616] = 4500, -- Око Вечности
-    [619] = 4494, -- Ан'кахет: Старое Королевство
-    [624] = 4603, -- Склеп Аркавона
-    [631] = 4812, -- Цитадель Ледяной Короны
-    [632] = 4809, -- Кузня Душ
-    [649] = 4722, -- Испытание крестоносца
-    [650] = 4723, -- Испытание Чемпиона
-    [658] = 4813, -- Яма Сарона
-    [668] = 4820, -- Залы Отражений
-    [724] = 4987, -- Рубиновое святилище
-}
-
 local function GetItemForgeTier(itemName, itemLink)
     local name = itemName or ""
     if name == "" and itemLink then
@@ -154,102 +77,11 @@ local function GetItemForgeTier(itemName, itemLink)
     end
 end
 
--- Парсер строки Ковка: <значок1> <значок2> <значок3>
--- В WoW Prime строка "Ковка:" всегда содержит 3 слота иконок |T...|t:
---   0 ступеней (Базовый):      [серая точка] [серая точка] [серая точка] -> t1 == t2 == t3
---   1 ступень  (Эпический):    [фиолетовый]  [серая точка] [серая точка] -> t1 ~= t2 и t2 == t3
---   2 ступени  (Легендарный):  [фиолетовый]  [оранжевый]   [серая точка] -> t1 ~= t2 ~= t3 и t3 == серая точка
---   3 ступени  (Титанический): [фиолетовый]  [оранжевый]   [бирюзовый]   -> t1 ~= t2 ~= t3 и t3 ~= серая точка
-local knownGreyDotTex = nil
-
--- Опрос глобального API Custom_Attune (если доступен в клиенте)
-local function ExtractItemSuffix(itemLink)
-    if type(itemLink) ~= "string" then return nil end
-    local sfx = itemLink:match("item:%d+:%-?%d*:%-?%d*:%-?%d*:%-?%d*:%-?%d*:(%-?%d+)")
-    return sfx and tonumber(sfx) or nil
-end
-
-local function QueryCustomAttuneGlobalTier(itemId, itemLink)
-    if not itemId then return 1, false, 0 end
-    local tierNum = 1
-    local isAbs = false
-    local pct = 0
-    local sfx = ExtractItemSuffix(itemLink)
-
-    local fnAbsTier = rawget(_G, "CustomAttuneAbsorbedTier")
-    if type(fnAbsTier) == "function" then
-        local ok, at = pcall(fnAbsTier, itemId, sfx or 0)
-        if ok and type(at) == "number" and at >= 0 then
-            isAbs = true
-            pct = 100
-            if (at + 1) > tierNum then
-                tierNum = math.min(4, at + 1)
-            end
-        end
-    end
-
-    local fnProg = rawget(_G, "CustomAttuneProgress")
-    local hasProgResult = false
-    if type(fnProg) == "function" then
-        local ok, doneTier, ipTier, ipXp, ipNeed = pcall(fnProg, itemId, sfx)
-        if ok and type(doneTier) == "number" then
-            hasProgResult = true
-            if doneTier >= 0 then
-                isAbs = true
-                pct = 100
-                tierNum = math.min(4, doneTier + 1)
-            elseif type(ipTier) == "number" and type(ipNeed) == "number" and ipNeed > 0 then
-                local calcPct = math.floor(((tonumber(ipXp) or 0) / ipNeed) * 100 + 0.5)
-                pct = math.max(0, math.min(99, calcPct))
-            end
-        end
-    end
-
-    if not isAbs then
-        local fnTier = rawget(_G, "CustomAttuneTier")
-        if type(fnTier) == "function" then
-            local ok, tPct = pcall(fnTier, itemId, 0, sfx)
-            if ok and type(tPct) == "number" and tPct > pct then
-                pct = math.min(100, math.floor(tPct + 0.5))
-                if pct >= 100 then isAbs = true end
-            end
-        end
-    end
-
-    if not isAbs and (not hasProgResult or sfx == nil) then
-        local gSet = rawget(_G, "CustomAttuneAbsorbedSet")
-        if type(gSet) == "table" and gSet[itemId] then
-            isAbs = true
-            pct = 100
-        end
-    end
-
-    return tierNum, isAbs, pct
-end
-
-local analysisScannedOnce = false
-local serverZoneItemMap = {}
-local bgForgeScanQueue = {}
-local bgForgeScanSeen = {}
-
-local function ModeMaskToDiffId(md)
-    md = tonumber(md) or 0
-    if md <= 0 then return 1 end
-    if math.floor(md / 8) % 2 == 1 then return 4 end
-    if math.floor(md / 4) % 2 == 1 then return 3 end
-    if math.floor(md / 2) % 2 == 1 then return 2 end
-    return 1
-end
-
-local function UpdateItemForgeCache(itemId, tierNum, isAbs, pct, hasForgeLine, absorbedTier, ilvl, isHeroic, tex3, isAmb)
+local function UpdateItemForgeCache(itemId, tierNum, isAbs, pct, hasForgeLine, absorbedTier, ilvl, isHeroic)
     if not itemId then return end
     local prev = itemForgeCache[itemId]
     local prevTier = prev and prev.tier or 1
     local prevAbsTier = prev and prev.absTier or 1
-    if prev and prev.isAmb and not isAmb then
-        prevTier = 1
-        prevAbsTier = 1
-    end
     local newTier = math.max(tierNum or 1, prevTier)
     local newAbsTier = math.max(absorbedTier or tierNum or 1, prevAbsTier)
     local newAbs = (isAbs and true) or (prev and prev.isAbs) or false
@@ -265,8 +97,6 @@ local function UpdateItemForgeCache(itemId, tierNum, isAbs, pct, hasForgeLine, a
         hasForgeLine = newHf,
         ilvl = newIlvl,
         isHeroic = newHeroic,
-        tex3 = tex3 or (prev and prev.tex3),
-        isAmb = isAmb,
     }
     local pac = rawget(_G, "PrimeAttuneCore")
     if pac and (newAbs or newAbsTier > 1) then
@@ -276,204 +106,14 @@ local function UpdateItemForgeCache(itemId, tierNum, isAbs, pct, hasForgeLine, a
     return itemForgeCache[itemId]
 end
 
--- Определение зоны, сложности и подписи предмета через отдельную базу TalorianLootDB (+ фоллбэк на AAS)
-local function ResolveItemZoneAndDiff(itemId, ilvl, isHeroic)
-    if not itemId then return nil, nil, nil end
-    local db = rawget(_G, "TalorianLootDB")
-    if db and type(db.ResolveItem) == "function" then
-        local zId, dId, srcLabel = db:ResolveItem(itemId, ilvl, isHeroic, serverZoneItemMap)
-        if zId then
-            return zId, dId or 1, srcLabel
-        end
+-- Быстрый неблокирующий сбор данных поглощенных и кованых предметов через AttuneParser
+local lastScanKey = nil
+function TalorianTP_ScanAbsorbedItems(force)
+    local curScanKey = tostring(AP and AP._ownedEpoch or 0) .. ":" .. tostring(AP and AP._dataEpoch or 0) .. ":" .. tostring(TalorianTP and TalorianTP._ownedRev or 0)
+    if not force and lastScanKey == curScanKey and parsedData.total > 0 then
+        return parsedData
     end
-
-    -- Фоллбэк на серверный кэш и _G.AAS (если TalorianLootDB не загружена или предмет из открытого мира)
-    if serverZoneItemMap[itemId] then
-        for zid, dId in pairs(serverZoneItemMap[itemId]) do
-            return zid, dId or 1, nil
-        end
-    end
-
-    local aas = rawget(_G, "AAS")
-    local topMap = rawget(_G, "AttuneAtlasTop")
-    if aas and type(aas) == "table" then
-        local raw = aas[itemId]
-        if type(raw) == "string" and raw ~= "" then
-            local rec = raw:match("^([^;]+)") or raw
-            local st, smp, z, mp = rec:match("^(%d+):(%d+):(%d+):(%d+)")
-            if z then
-                local zn = tonumber(z) or 0
-                local mpn = tonumber(mp) or 0
-                local tz = (zn > 0 and ((topMap and topMap[zn]) or zn)) or (mpn > 0 and MAP_TO_ATTUNE_ZONE[mpn]) or nil
-                if tz and tz > 0 then
-                    local dId = (db and db.DetermineDifficulty and db:DetermineDifficulty(tz, itemId, ilvl, isHeroic)) or 1
-                    local lbl = (db and db.FormatSourceLabel and db:FormatSourceLabel(tz, dId)) or nil
-                    return tz, dId, lbl
-                end
-            end
-        end
-    end
-
-    return nil, nil, nil
-end
-
--- Пересчет статистики ковки по зонам и сложностям НАПРЯМУЮ из результатов Анализа ковки (0 мс при наведении!)
-local function RebuildZoneForgeFromAnalysis()
-    parsedData.byZone = {}
-    local pac = rawget(_G, "PrimeAttuneCore")
-    if pac and knownGreyDotTex and not pac.knownGreyDotTex then
-        pac.knownGreyDotTex = knownGreyDotTex
-    end
-
-    for itemId, info in pairs(itemForgeCache) do
-        -- Если во время скана стала известна текстура серой точки, уточняем неоднозначные 2/3-значковые предметы
-        if info.isAmb and info.tex3 and knownGreyDotTex then
-            info.isAmb = false
-            if info.tex3 == knownGreyDotTex then
-                info.absTier = 3
-                if info.tier == 4 then info.tier = 3 end
-            else
-                info.absTier = 4
-                info.tier = 4
-            end
-            if pac and pac.forgeTierCache and (info.isAbs or info.absTier > 1) then
-                pac.forgeTierCache[itemId] = info.absTier
-            end
-        end
-
-        local absTier = info.absTier or info.tier or 1
-        if info.isAbs or absTier > 1 then
-            local tz, dId = ResolveItemZoneAndDiff(itemId, info.ilvl, info.isHeroic)
-            if tz then
-                local zBucket = parsedData.byZone[tz]
-                if not zBucket then
-                    zBucket = { titanic = 0, legendary = 0, epic = 0, basic = 0, byDiff = {} }
-                    parsedData.byZone[tz] = zBucket
-                end
-                if absTier == 4 then
-                    zBucket.titanic = zBucket.titanic + 1
-                elseif absTier == 3 then
-                    zBucket.legendary = zBucket.legendary + 1
-                elseif absTier == 2 then
-                    zBucket.epic = zBucket.epic + 1
-                else
-                    zBucket.basic = zBucket.basic + 1
-                end
-
-                if dId and dId >= 1 and dId <= 4 then
-                    local db = zBucket.byDiff[dId]
-                    if not db then
-                        db = { titanic = 0, legendary = 0, epic = 0, basic = 0 }
-                        zBucket.byDiff[dId] = db
-                    end
-                    if absTier == 4 then
-                        db.titanic = db.titanic + 1
-                    elseif absTier == 3 then
-                        db.legendary = db.legendary + 1
-                    elseif absTier == 2 then
-                        db.epic = db.epic + 1
-                    else
-                        db.basic = db.basic + 1
-                    end
-                end
-            end
-        end
-    end
-end
-
--- Обработка пакета ASMSG_ATC_ZONE от сервера
-NS.ParseServerZoneItems = function(payloadMsg)
-    if not payloadMsg or payloadMsg == "" then return end
-    local zoneIdStr, clearStr, listStr = payloadMsg:match("^([^\t]*)\t([^\t]*)\t(.*)$")
-    local zid = tonumber(zoneIdStr)
-    if not zid or not listStr or listStr == "" then return end
-
-    local topMap = rawget(_G, "AttuneAtlasTop")
-    local tz = (topMap and topMap[zid]) or zid
-
-    for rec in listStr:gmatch("([^;]+)") do
-        local e, q, sl, st, ab, md, pc = rec:match("^(%d+):(%d+):(%d+):(%d+):(%d+):(%d+):(%d+)")
-        if not e then
-            local e2, sfx, q2, sl2, st2, md2, pc2 = rec:match("^(%d+):([-%d]+):(%d+):(%d+):(%d+):(%d+):(%d+)")
-            if e2 then
-                e, md, pc = e2, md2, pc2
-                ab = (tonumber(pc2) or 0) >= 100 and "1" or "0"
-            end
-        end
-        local itemId = tonumber(e)
-        if itemId and itemId > 0 then
-            local dId = ModeMaskToDiffId(md)
-            serverZoneItemMap[itemId] = serverZoneItemMap[itemId] or {}
-            serverZoneItemMap[itemId][tz] = dId
-
-            local isItemAbs = (tonumber(ab) == 1) or ((tonumber(pc) or 0) >= 100)
-            if isItemAbs then
-                local cached = itemForgeCache[itemId]
-                if not cached then
-                    local apiTier = QueryCustomAttuneGlobalTier(itemId, "item:" .. itemId)
-                    UpdateItemForgeCache(itemId, apiTier, true, 100, apiTier > 1, apiTier)
-                    if not bgForgeScanSeen[itemId] then
-                        bgForgeScanSeen[itemId] = true
-                        table.insert(bgForgeScanQueue, itemId)
-                    end
-                elseif not cached.isAbs then
-                    cached.isAbs = true
-                    cached.pct = 100
-                end
-            end
-        end
-    end
-
-    RebuildZoneForgeFromAnalysis()
-    local hovered = NS.GetHoveredCardBtn and NS.GetHoveredCardBtn()
-    if hovered and hovered:IsVisible() then
-        ShowDestTooltip(hovered)
-    end
-end
-
-NS.ProcessBgForgeScanQueue = function()
-    -- Disabled: background tooltip warming is handled safely outside instances by AttuneParser
-end
-
--- Мгновенное чтение из кэша анализа ковки (0 мс)
-NS.GetZoneForgeStats = function(zoneId, totalConsumed)
-    if not zoneId then return nil end
-
-    if not analysisScannedOnce then
-        TalorianTP_ScanAbsorbedItems()
-    elseif not parsedData.byZone or not next(parsedData.byZone) then
-        RebuildZoneForgeFromAnalysis()
-    end
-
-    local zBucket = parsedData.byZone and parsedData.byZone[zoneId]
-    local titanic = zBucket and zBucket.titanic or 0
-    local legendary = zBucket and zBucket.legendary or 0
-    local epic = zBucket and zBucket.epic or 0
-    local basic = zBucket and zBucket.basic or 0
-
-    local scannedTotal = titanic + legendary + epic + basic
-    local targetConsumed = tonumber(totalConsumed) or 0
-    if targetConsumed > scannedTotal then
-        basic = basic + (targetConsumed - scannedTotal)
-    elseif targetConsumed > 0 and scannedTotal > targetConsumed then
-        local excess = scannedTotal - targetConsumed
-        basic = basic - math.min(basic, excess)
-    end
-
-    return {
-        titanic = titanic,
-        legendary = legendary,
-        epic = epic,
-        basic = basic,
-        total = titanic + legendary + epic + basic,
-        baseConsumed = targetConsumed,
-        byDiff = zBucket and zBucket.byDiff or nil,
-    }
-end
-
--- Быстрый неблокирующий сбор данных поглощенных и кованых предметов через AttuneParser + API сервера
-function TalorianTP_ScanAbsorbedItems()
-    analysisScannedOnce = true
+    lastScanKey = curScanKey
     itemForgeCache = {}
     parsedData = {
         total = 0,
@@ -483,13 +123,11 @@ function TalorianTP_ScanAbsorbedItems()
         legendary = 0,
         titanic = 0,
         byLevel = {},
-        byZone = {},
         flatList = {},
     }
 
-    local ap = rawget(_G, "AttuneParser")
     local recordsByItem = {}
-    local tierPct = (ap and ap.TIER_PCT) or { [0] = 20, [1] = 30, [2] = 50, [3] = 90 }
+    local tierPct = AP.TIER_PCT or { [0] = 20, [1] = 30, [2] = 50, [3] = 90 }
 
     local function uiTierFromServer(doneTier)
         if doneTier == 3 then return 4, "Титанический", "00ffff", tierPct[3] or 90, true
@@ -500,56 +138,63 @@ function TalorianTP_ScanAbsorbedItems()
 
     local function upsertRecord(itemId, link, inBagOrGear, srvInstTier)
         if not itemId or itemId <= 0 then return end
-        local sfx = (link and ExtractItemSuffix and ExtractItemSuffix(link)) or 0
-        local apiTier, apiAbs, apiPct = QueryCustomAttuneGlobalTier(itemId, link or ("item:" .. itemId))
+        local sfx = (link and AP.ExtractSuffix and AP.ExtractSuffix(link)) or 0
+        local recMeta = (AP.ParseItemRecord) and AP.ParseItemRecord(itemId) or nil
+        local stSrv = (AP.GetItemServerStatus) and AP:GetItemServerStatus(itemId, sfx) or nil
+        local doneTier = stSrv and stSrv.doneTier or -1
+        local effPct = stSrv and stSrv.curPct or 0
+        if not stSrv then
+            local fnAbsTier = rawget(_G, "CustomAttuneAbsorbedTier")
+            if type(fnAbsTier) == "function" then
+                local ok, at = pcall(fnAbsTier, itemId, sfx)
+                if ok and type(at) == "number" and at >= 0 then
+                    doneTier = math.min(3, at)
+                    effPct = tierPct[doneTier] or 100
+                end
+            end
+        end
+        local heldTier = srvInstTier or (AP.forgeByEntry and AP.forgeByEntry[itemId]) or nil
 
-        local recMeta = (ap and ap.ParseItemRecord) and ap.ParseItemRecord(itemId) or nil
-        local stSrv = (ap and ap.GetItemServerStatus) and ap:GetItemServerStatus(itemId, sfx) or nil
-        local doneTier = (stSrv and stSrv.doneTier) or (apiAbs and math.max(0, (apiTier or 1) - 1)) or -1
-        local heldTier = srvInstTier or (ap and ap.forgeByEntry and ap.forgeByEntry[itemId]) or nil
-
-        if not inBagOrGear and doneTier < 0 and not apiAbs then
+        if not inBagOrGear and doneTier < 0 then
             return
         end
 
         local iName, _, iQual, iIlvl, iReqLvl, _, _, _, iEquip, iTex = GetItemInfo(itemId)
         local equipLoc = (recMeta and recMeta.inv and recMeta.inv ~= "") or (iEquip and iEquip ~= "")
-        if not equipLoc and not apiAbs and doneTier < 0 then
+        if not equipLoc and doneTier < 0 then
             return
         end
         if recMeta and recMeta.noAttune then return end
 
         if inBagOrGear and doneTier < 0 and link then
             local hdrTier = select(1, GetItemForgeTier(iName, link))
-            if (hdrTier or 1) <= 1 and (tonumber(apiPct) or 0) <= 0 and not apiAbs and (not heldTier or heldTier <= 0) then
+            if (hdrTier or 1) <= 1 and effPct <= 0 and (not heldTier or heldTier <= 0) then
                 return
             end
         end
 
         local effDone = math.max(doneTier, heldTier or -1)
-        local uiTier, tierName, tierCol, effPct, isDoneMax = uiTierFromServer(math.max(0, effDone))
+        local uiTier, tierName, tierCol, srvPct, isDoneMax = uiTierFromServer(math.max(0, effDone))
         if doneTier < 0 then
             if heldTier and heldTier > 0 then
                 uiTier, tierName, tierCol = uiTierFromServer(heldTier)
             else
                 uiTier, tierName, tierCol = 1, "Без ковки", "ffffff"
             end
-            effPct = apiPct or 0
             isDoneMax = false
+        elseif srvPct > effPct then
+            effPct = srvPct
         end
 
         local ilvl = (recMeta and recMeta.ilvl and recMeta.ilvl > 0 and recMeta.ilvl) or iIlvl or 0
         local reqLvl = (recMeta and recMeta.req and recMeta.req > 0 and recMeta.req) or iReqLvl or 80
         local srcLabel = nil
-        if recMeta and recMeta.primaryZone and recMeta.primaryZone > 0 and ap and ap.Data and ap.Data.Zones and ap.Data.Zones[recMeta.primaryZone] then
-            srcLabel = ap.Data.Zones[recMeta.primaryZone].name
-        elseif ResolveItemZoneAndDiff then
-            local _, _, lbl = ResolveItemZoneAndDiff(itemId, ilvl, false)
-            srcLabel = lbl
+        if recMeta and recMeta.primaryZone and recMeta.primaryZone > 0 and AP.Data and AP.Data.Zones and AP.Data.Zones[recMeta.primaryZone] then
+            srcLabel = AP.Data.Zones[recMeta.primaryZone].name
         end
 
         local displayName = iName or (recMeta and recMeta.name ~= "" and recMeta.name) or ("Предмет #" .. itemId)
-        UpdateItemForgeCache(itemId, uiTier, isDoneMax, effPct, uiTier > 1, uiTier, ilvl, false, nil, false)
+        UpdateItemForgeCache(itemId, uiTier, isDoneMax, effPct, uiTier > 1, uiTier, ilvl, false)
 
         local prev = recordsByItem[itemId]
         if prev then
@@ -583,11 +228,11 @@ function TalorianTP_ScanAbsorbedItems()
         }
     end
 
-    -- 1. Экипировка и открытые сумки (с тирами ковки из серверного ASMSG_FORGE_MAP)
+    -- 1. Экипировка и открытые сумки (с тирами ковки из AttuneParser)
     for slot = 1, 19 do
         local link = GetInventoryItemLink("player", slot)
         if link then
-            local t = ap and ap.forgeEquip and ap.forgeEquip[slot] or nil
+            local t = AP.forgeEquip and AP.forgeEquip[slot] or nil
             upsertRecord(tonumber(link:match("item:(%d+)")), link, true, t)
         end
     end
@@ -596,7 +241,7 @@ function TalorianTP_ScanAbsorbedItems()
         for slot = 1, num do
             local link = GetContainerItemLink(bag, slot)
             if link then
-                local t = ap and ap.forgeBag and ap.forgeBag[bag] and ap.forgeBag[bag][slot] or nil
+                local t = AP.forgeBag and AP.forgeBag[bag] and AP.forgeBag[bag][slot] or nil
                 upsertRecord(tonumber(link:match("item:(%d+)")), link, true, t)
             end
         end
@@ -651,8 +296,8 @@ function TalorianTP_ScanAbsorbedItems()
         end
     end
 
-    if ap and ap.GetOwnedUpgradeCandidates then
-        local ready = ap:GetOwnedUpgradeCandidates()
+    if AP.GetOwnedUpgradeCandidates then
+        local ready = AP:GetOwnedUpgradeCandidates()
         parsedData.readyCount = #ready
         local rSum = 0
         for _, it in ipairs(ready) do rSum = rSum + (it.gainNowStats or 0) end
@@ -781,52 +426,13 @@ do
     end
 
     local function BuildOwnedMap()
-        local owned = {}
-        local function mark(id, label)
-            if id and id > 0 and not owned[id] then owned[id] = label end
-        end
-        if type(GetInventoryItemLink) == "function" then
-            for slot = 1, 19 do
-                local link = GetInventoryItemLink("player", slot)
-                if link then mark(tonumber(link:match("item:(%d+)")), "Надето") end
+        if AP.BuildOwnedItemsIndex then
+            local idx = AP:BuildOwnedItemsIndex()
+            if idx and type(idx.byEid) == "table" then
+                return idx.byEid
             end
         end
-        if type(GetContainerNumSlots) == "function" and type(GetContainerItemLink) == "function" then
-            for bag = 0, 4 do
-                local n = GetContainerNumSlots(bag) or 0
-                for slot = 1, n do
-                    local link = GetContainerItemLink(bag, slot)
-                    if link then mark(tonumber(link:match("item:(%d+)")), "В сумке") end
-                end
-            end
-        end
-        local ap = rawget(_G, "AttuneParser")
-        local ib = (ap and ap.serverSync and ap.serverSync.ib and ap.serverSync.ib.items)
-            or (rawget(_G, "PRIME_ItemBank") and PRIME_ItemBank.items)
-        if type(ib) == "table" then
-            for _, row in pairs(ib) do
-                if type(row) == "table" and tonumber(row.entry) then
-                    mark(tonumber(row.entry), "Банк вещей")
-                end
-            end
-        end
-        local rb = (ap and ap.serverSync and ap.serverSync.rb and ap.serverSync.rb.contents)
-            or (rawget(_G, "ResourceBank") and ResourceBank.contents)
-        if type(rb) == "table" then
-            for id, cnt in pairs(rb) do
-                if (tonumber(cnt) or 0) > 0 then mark(tonumber(id), "Сборщик") end
-            end
-        end
-        if ap and type(ap.GetOwnedUpgradeCandidates) == "function" then
-            local ok, cands = pcall(ap.GetOwnedUpgradeCandidates, ap, nil, true)
-            if ok and type(cands) == "table" then
-                local wLbl = { equip = "Надето", bag = "В сумке", itembank = "Банк вещей", resourcebank = "Сборщик", bank = "Банк", guild = "Гильдбанк", petloot = "Спутник" }
-                for _, it in ipairs(cands) do
-                    if it.itemId then mark(it.itemId, wLbl[it.where or "bag"] or "В наличии") end
-                end
-            end
-        end
-        return owned
+        return {}
     end
 
     local function ExtractItemSourceText(ap, eid)
@@ -856,7 +462,7 @@ do
     end
 
     local function CollectZoneItems(zoneDesc)
-        local ap = rawget(_G, "AttuneParser")
+        local ap = AP
         local items = {}
         local owned = expState.ownedMap or {}
         local effDiff = (expState.diff > 0) and expState.diff or nil
@@ -865,54 +471,7 @@ do
         local zoneMatchedQuery = rawQ and zoneDesc and TalorianTP_Norm(zoneDesc.name .. " " .. (zoneDesc.short or "")):find(rawQ, 1, true)
         local qNorm = (rawQ and not zoneMatchedQuery) and rawQ or nil
 
-        if not (ap and ap.Data and ap.Data.ZoneItems and zoneDesc and zoneDesc.attune) then
-            local targetZid = zoneDesc and zoneDesc.attune
-            local seen = {}
-            local ldbItems = _G.TalorianLootDB and _G.TalorianLootDB.InstanceItems
-            if ldbItems and targetZid then
-                for eid, zid in pairs(ldbItems) do
-                    if zid == targetZid then seen[eid] = true end
-                end
-            end
-            for eid, info in pairs(itemForgeCache) do
-                if info and targetZid and _G.TalorianLootDB and _G.TalorianLootDB.InstanceItems and _G.TalorianLootDB.InstanceItems[eid] == targetZid then
-                    seen[eid] = true
-                end
-            end
-            for eid in pairs(seen) do
-                local info = itemForgeCache[eid]
-                local gNm, gLk, gQ, gIl, _, _, _, _, _, gIc = GetItemInfo(eid)
-                local nm = gNm or ("Предмет #" .. eid)
-                local apiTier, apiAbs, apiPct = QueryCustomAttuneGlobalTier(eid, "item:" .. eid)
-                local effTier = math.max(info and info.tier or 1, apiTier or 1)
-                local isAbs = (info and info.isAbs) or (apiAbs and effTier >= 4)
-                local stCat = isAbs and "done" or ((effTier > 1 or apiAbs) and "forge" or "new")
-                local keep = (stFilter == "all")
-                    or (stFilter == "need" and stCat ~= "done")
-                    or (stFilter == "owned" and owned[eid] ~= nil)
-                    or (stCat == stFilter)
-                if keep and gNm and type(_G.CustomAttuneItemStatus) == "function" then
-                    local oks, _, cant, _, attun = pcall(_G.CustomAttuneItemStatus, eid, 0, 0)
-                    if oks and (cant == true or attun == false) then
-                        keep = false
-                    end
-                end
-                if keep and (not qNorm or TalorianTP_Norm(nm):find(qNorm, 1, true)) then
-                    table.insert(items, {
-                        id = eid, name = nm, ilvl = (info and info.ilvl) or gIl or 0, quality = gQ or 4,
-                        icon = gIc or "Interface\\Icons\\INV_Misc_QuestionMark",
-                        link = gLk or ("item:" .. eid .. ":0:0:0:0:0:0:0:80"), cat = stCat,
-                        doneTier = isAbs and 3 or math.max(0, effTier - 1),
-                        curPct = (info and info.pct) or apiPct or (isAbs and 90 or 0),
-                        remainStats = 0, ownedLabel = owned[eid], diffMask = 0,
-                    })
-                end
-            end
-            table.sort(items, function(a, b)
-                if a.cat ~= b.cat then return (a.cat == "new") or (a.cat == "forge" and b.cat == "done") end
-                if (a.ilvl or 0) ~= (b.ilvl or 0) then return (a.ilvl or 0) > (b.ilvl or 0) end
-                return (a.name or "") < (b.name or "")
-            end)
+        if not (ap.Data and ap.Data.ZoneItems and zoneDesc and zoneDesc.attune) then
             return items, nil
         end
 
@@ -1246,60 +805,82 @@ do
         end
     end
 
-    RefreshExplorerAll = function(rescanOwned)
+    RefreshExplorerAll = function(rescanOwned, forceRebuild)
         if not analysisFrame or not analysisFrame:IsShown() then return end
         local f = analysisFrame
-        if rescanOwned ~= false then
+        local ap = rawget(_G, "AttuneParser")
+        local ownedKey = tostring(ap and ap._ownedEpoch or 0) .. ":" .. tostring(TalorianTP and TalorianTP._ownedRev or 0)
+        if rescanOwned ~= false and (forceRebuild or expState.builtOwnedKey ~= ownedKey) then
             expState.ownedMap = BuildOwnedMap()
+            expState.builtOwnedKey = ownedKey
         end
 
-        local ap = rawget(_G, "AttuneParser")
         if expState.kind == "dungeon" and (expState.diff or 0) > 2 then
             expState.diff = 0
         end
         local effDiff = (expState.diff > 0) and expState.diff or nil
         local qNorm = (expState.query ~= "") and TalorianTP_Norm(expState.query) or nil
-        local allDests = GetAllExplorerZones()
-        local list = {}
-        local totDone, totPool, totNew, totForge, totStats = 0, 0, 0, 0, 0
+        local zEpoch = (ap and ap._zoneEpoch) or 0
+        local lEpoch = (TalorianTP and TalorianTP._lockEpoch) or 0
+        local filterSig = table.concat({
+            expState.kind or "all",
+            expState.era or "all",
+            tostring(expState.diff or 0),
+            expState.query or "",
+            tostring(zEpoch),
+            tostring(lEpoch),
+        }, "|")
 
-        for _, d in ipairs(allDests) do
-            local kOk = (expState.kind == "all")
-                or (expState.kind == "raid" and d.isRaid)
-                or (expState.kind == "dungeon" and not d.isRaid)
-            local eOk = (expState.era == "all") or (d.exp == expState.era)
-            if kOk and eOk then
-                local za = (ap and ap.GetZoneAnalysis and d.attune) and ap:GetZoneAnalysis(d.attune, {
-                    diffId = effDiff, isRaid = d.isRaid, exp = d.exp, scope = "hero",
-                }) or nil
-                local modeAvail = (not za) or (za.modeAvailable ~= false)
-                local done = (za and za.completedCount) or 0
-                local total = (za and za.totalPool) or 0
-                local newCnt = (za and za.newCount) or 0
-                local forgeCnt = (za and za.forgeCount) or 0
-                local pct = (total > 0) and math.floor((done / total) * 100 + 0.5) or 0
-                local remStats = (za and za.totalRemainStats) or 0
+        local list, totDone, totPool, totNew, totForge, totStats
+        if not forceRebuild and expState.builtFilterSig == filterSig and type(expState.zones) == "table" and #expState.zones > 0 then
+            list = expState.zones
+            totDone, totPool, totNew, totForge, totStats = expState.totDone or 0, expState.totPool or 0, expState.totNew or 0, expState.totForge or 0, expState.totStats or 0
+        else
+            local allDests = GetAllExplorerZones()
+            list = {}
+            totDone, totPool, totNew, totForge, totStats = 0, 0, 0, 0, 0
 
-                local includeZone = (not qNorm) or (TalorianTP_Norm(d.name .. " " .. (d.short or "")):find(qNorm, 1, true) ~= nil)
-                if not includeZone and qNorm then
-                    local matchedItems = CollectZoneItems(d)
-                    if matchedItems and #matchedItems > 0 then includeZone = true end
-                end
-                if includeZone then
-                    if modeAvail and total > 0 then
-                        totDone = totDone + done
-                        totPool = totPool + total
-                        totNew = totNew + newCnt
-                        totForge = totForge + forgeCnt
-                        totStats = totStats + remStats
+            for _, d in ipairs(allDests) do
+                local kOk = (expState.kind == "all")
+                    or (expState.kind == "raid" and d.isRaid)
+                    or (expState.kind == "dungeon" and not d.isRaid)
+                local eOk = (expState.era == "all") or (d.exp == expState.era)
+                if kOk and eOk then
+                    local za = (TalorianTP.GetZoneAnalysisCached and TalorianTP.GetZoneAnalysisCached(d, effDiff, ap, nil, true))
+                        or ((ap and ap.GetZoneAnalysis and d.attune) and ap:GetZoneAnalysis(d.attune, {
+                            diffId = effDiff, isRaid = d.isRaid, exp = d.exp, scope = "hero",
+                        })) or nil
+                    local modeAvail = (not za) or (za.modeAvailable ~= false)
+                    local done = (za and za.completedCount) or 0
+                    local total = (za and za.totalPool) or 0
+                    local newCnt = (za and za.newCount) or 0
+                    local forgeCnt = (za and za.forgeCount) or 0
+                    local pct = (total > 0) and math.floor((done / total) * 100 + 0.5) or 0
+                    local remStats = (za and za.totalRemainStats) or 0
+
+                    local includeZone = (not qNorm) or (TalorianTP_Norm(d.name .. " " .. (d.short or "")):find(qNorm, 1, true) ~= nil)
+                    if not includeZone and qNorm then
+                        local matchedItems = CollectZoneItems(d)
+                        if matchedItems and #matchedItems > 0 then includeZone = true end
                     end
-                    table.insert(list, {
-                        dest = d, modeAvailable = modeAvail, done = done, total = total,
-                        newCnt = newCnt, forgeCnt = forgeCnt, pct = pct, remainStats = remStats,
-                        locked = IsInstanceLocked(d.name, effDiff, d.isRaid, d.exp, d.aliases),
-                    })
+                    if includeZone then
+                        if modeAvail and total > 0 then
+                            totDone = totDone + done
+                            totPool = totPool + total
+                            totNew = totNew + newCnt
+                            totForge = totForge + forgeCnt
+                            totStats = totStats + remStats
+                        end
+                        table.insert(list, {
+                            dest = d, modeAvailable = modeAvail, done = done, total = total,
+                            newCnt = newCnt, forgeCnt = forgeCnt, pct = pct, remainStats = remStats,
+                            locked = IsInstanceLocked(d.name, effDiff, d.isRaid, d.exp, d.aliases),
+                        })
+                    end
                 end
             end
+            expState.builtFilterSig = filterSig
+            expState.totDone, expState.totPool, expState.totNew, expState.totForge, expState.totStats = totDone, totPool, totNew, totForge, totStats
         end
 
         -- Если при поиске введен текст названия инста, подберем подходящий инст
@@ -1404,9 +985,12 @@ do
         rht:SetText("Обновить")
         refreshHdrBtn:SetScript("OnClick", function()
             local ap = rawget(_G, "AttuneParser")
-            if ap and type(ap.InvalidateCaches) == "function" then ap:InvalidateCaches(true) end
-            TalorianTP_ScanAbsorbedItems()
-            RefreshExplorerAll(true)
+            local sel = expState.selMeta
+            if ap and type(ap.InvalidateZoneCache) == "function" then
+                ap:InvalidateZoneCache(sel and sel.dest and sel.dest.attune or nil)
+            end
+            TalorianTP_ScanAbsorbedItems(true)
+            RefreshExplorerAll(true, true)
         end)
 
         local chatBtn = CreateFrame("Button", nil, f)
@@ -2064,24 +1648,22 @@ do
         return true
     end
 
-    local topOpt = { wedMode = false, onlyUnlocked = false, wedAutoInit = false }
+    local topOpt = { wedMode = false, onlyUnlocked = false, wedAutoInit = false, builtKey = nil }
 
-    local function CollectLockedZonesMap()
-        local locked = {}
-        for _, pool in ipairs({ RAID_DESTS, DUNGEONS_WOTLK, DUNGEONS_TBC, DUNGEONS_VANILLA }) do
-            for _, d in ipairs(pool) do
-                if d.attune and IsInstanceLocked(d.name, nil, d.isRaid, d.exp, d.aliases) then
-                    locked[d.attune] = true
-                end
-            end
+    local function BuildTopRows(forceRebuild)
+        local ap = AP
+        local buildKey = table.concat({
+            tostring(topMode or "all"),
+            tostring(topOpt.wedMode),
+            tostring(topOpt.onlyUnlocked),
+            tostring(ap and ap._zoneEpoch or 0),
+            tostring(TalorianTP and TalorianTP._lockEpoch or 0),
+        }, "|")
+        if not forceRebuild and topOpt.builtKey == buildKey and #topRowsData > 0 then
+            return
         end
-        return locked
-    end
-
-    local function BuildTopRows()
+        topOpt.builtKey = buildKey
         topRowsData = {}
-        local ap = rawget(_G, "AttuneParser")
-        if not ap then return end
         local gift = ap.GetActiveDailyGift and ap:GetActiveDailyGift() or nil
 
         if topMode == "noreq" and ap.GetNoReqLevelItems then
@@ -2135,7 +1717,7 @@ do
                 mode = effMode,
                 onlyInstances = true,
                 limit = 45,
-                lockedZones = CollectLockedZonesMap(),
+                lockedZones = ap.GetLockedZonesMap and ap:GetLockedZonesMap() or nil,
                 unlockedOnly = topOpt.onlyUnlocked,
             })
             local expLabels = { [1] = "Classic", [2] = "TBC", [3] = "WotLK" }
@@ -2164,7 +1746,7 @@ do
         end
     end
 
-    local function RefreshTopDisplay()
+    local function RefreshTopDisplay(forceRebuild)
         if not topFrame or not topFrame:IsShown() then return end
         local ap = rawget(_G, "AttuneParser")
         local gift = (ap and ap.GetActiveDailyGift) and ap:GetActiveDailyGift(true) or nil
@@ -2172,7 +1754,7 @@ do
             topOpt.wedAutoInit = true
             topOpt.wedMode = true
         end
-        BuildTopRows()
+        BuildTopRows(forceRebuild)
 
         if ap and ap.TIER_PCT then
             local tp = ap.TIER_PCT
@@ -2273,6 +1855,7 @@ do
         oaTxt:SetPoint("CENTER", 0, 0)
         oaTxt:SetText("|cffffd200Открыть Атлас Поглощения|r")
         openAtlasBtn:SetScript("OnClick", function()
+            if AP.OpenAtlas and AP:OpenAtlas() then return end
             if rawget(_G, "AttuneAtlas_Toggle") then
                 AttuneAtlas_Toggle()
                 local af = rawget(_G, "AttuneAtlasFrame")
@@ -2680,10 +2263,9 @@ do
         syncBtn:SetScript("OnClick", function()
             local ap = rawget(_G, "AttuneParser")
             if ap and ap.RequestServerSync then
-                ap:InvalidateCaches(false)
                 ap:RequestServerSync(true)
             end
-            RefreshTopDisplay()
+            RefreshTopDisplay(true)
         end)
 
         local refBtn = CreateFrame("Button", nil, f)
@@ -2694,9 +2276,7 @@ do
         rfTxt:SetPoint("CENTER", 0, 0)
         rfTxt:SetText("|cfff7dfb5Обновить|r")
         refBtn:SetScript("OnClick", function()
-            local ap = rawget(_G, "AttuneParser")
-            if ap and ap.InvalidateCaches then ap:InvalidateCaches(false) end
-            RefreshTopDisplay()
+            RefreshTopDisplay(true)
         end)
 
         f:Hide()
@@ -2721,676 +2301,29 @@ do
             local ap = rawget(_G, "AttuneParser")
             if ap and ap.QueuePriorityZonesSync and topMode ~= "noreq" then
                 local ids = {}
-                for i = 1, math.min(5, #topRowsData) do
+                for i = 1, math.min(2, #topRowsData) do
                     local rd = topRowsData[i]
-                    if rd and rd.kind == "zone" and rd.zoneId then
+                    if rd and rd.kind == "zone" and rd.zoneId and not (ap.serverZoneItems and ap.serverZoneItems[rd.zoneId]) then
                         table.insert(ids, rd.zoneId)
                     end
                 end
-                ap:QueuePriorityZonesSync(ids)
+                if #ids > 0 then ap:QueuePriorityZonesSync(ids) end
             end
         end
     end
 end
 
 ---------------------------------------------------------------------------
--- Компактная панель ковки у аукциона + сводка обмена/осмотра (без taint)
+-- Помощник аукциона: делегирование в самодостаточный модуль AttuneParser
 ---------------------------------------------------------------------------
-do
-    local aucFrame = nil
-    local aucRows = {}
-    local aucHookedBlizz = false
-    local aucHookedPrime = false
-    local aucBtn = nil
-    local aucForceOpen = false
-    local aucOpenByEvent = false
-    local lastTradeAlertKey = nil
-    local TIER_COLORS = {
-        [0] = "|cff40ff40[Баз]|r",
-        [1] = "|cffbb79e8[Эпик]|r",
-        [2] = "|cffff8000[Лег]|r",
-        [3] = "|cff00ffff[Титан]|r",
-    }
-
-    local function FormatCopper(c)
-        c = tonumber(c) or 0
-        if c <= 0 then return "|cff888888нет выкупа|r" end
-        local g = math.floor(c / 10000)
-        local s = math.floor((c % 10000) / 100)
-        if g > 0 then
-            return string.format("|cffffd200%dз|r |cffcccccc%02dс|r", g, s)
-        elseif s > 0 then
-            return string.format("|cffcccccc%dс|r", s)
-        end
-        return string.format("|cffcc8855%dм|r", c % 100)
+function TalorianTP_RefreshAuctionHelper()
+    if AP.RefreshAuctionHelper then
+        AP:RefreshAuctionHelper()
     end
+end
 
-    local function GetActiveAuctionAnchor()
-        local pah = rawget(_G, "PrimeAH")
-        if pah and pah.frame and pah.frame.IsShown and pah.frame:IsShown() then
-            return pah.frame, true
-        end
-        if _G.AuctionFrame and _G.AuctionFrame.IsShown and _G.AuctionFrame:IsShown() then
-            return _G.AuctionFrame, false
-        end
-        if _G.AuctionFrameBrowse and _G.AuctionFrameBrowse.IsShown and _G.AuctionFrameBrowse:IsShown() then
-            return _G.AuctionFrameBrowse, false
-        end
-        return nil, false
+function TalorianTP_ResetAuctionPos()
+    if AP.ResetAuctionPos then
+        AP:ResetAuctionPos()
     end
-
-    local function PaintPanelBtnTextures(b)
-        if not b or not b.Left then return end
-        local tex = b.down and b._dnTex or b._upTex
-        b.Left:SetTexture(tex)
-        b.Middle:SetTexture(tex)
-        b.Right:SetTexture(tex)
-    end
-
-    local function ApplyAuctionButtonSkin(b)
-        b._upTex = "Interface\\PrimeAH\\Buttons\\UI-Panel-Button-Up"
-        b._dnTex = "Interface\\PrimeAH\\Buttons\\UI-Panel-Button-Down"
-        b._hlTex = "Interface\\PrimeAH\\Buttons\\UI-Panel-Button-Highlight"
-
-        b.Left = b:CreateTexture(nil, "BACKGROUND")
-        b.Left:SetWidth(12)
-        b.Left:SetPoint("TOPLEFT")
-        b.Left:SetPoint("BOTTOMLEFT")
-        b.Left:SetTexCoord(0, 0.09375, 0, 0.6875)
-
-        b.Right = b:CreateTexture(nil, "BACKGROUND")
-        b.Right:SetWidth(12)
-        b.Right:SetPoint("TOPRIGHT")
-        b.Right:SetPoint("BOTTOMRIGHT")
-        b.Right:SetTexCoord(0.53125, 0.625, 0, 0.6875)
-
-        b.Middle = b:CreateTexture(nil, "BACKGROUND")
-        b.Middle:SetPoint("TOPLEFT", b.Left, "TOPRIGHT")
-        b.Middle:SetPoint("BOTTOMRIGHT", b.Right, "BOTTOMLEFT")
-        b.Middle:SetTexCoord(0.09375, 0.53125, 0, 0.6875)
-
-        local ok = b.Left:SetTexture(b._upTex)
-        if not ok or not b.Left:GetTexture() then
-            b._upTex = "Interface\\Buttons\\UI-Panel-Button-Up"
-            b._dnTex = "Interface\\Buttons\\UI-Panel-Button-Down"
-            b._hlTex = "Interface\\Buttons\\UI-Panel-Button-Highlight"
-        end
-        PaintPanelBtnTextures(b)
-
-        local hl = b:CreateTexture(nil, "HIGHLIGHT")
-        local okHl = hl:SetTexture(b._hlTex)
-        if not okHl or not hl:GetTexture() then
-            hl:SetTexture("Interface\\Buttons\\UI-Panel-Button-Highlight")
-        end
-        hl:SetTexCoord(0, 0.625, 0, 0.6875)
-        hl:SetBlendMode("ADD")
-        hl:SetAllPoints(b)
-        b:SetHighlightTexture(hl)
-    end
-
-    local function CreateAuctionHelperFrame()
-        if aucFrame then return aucFrame end
-        local f = SetupFloatingFrame(CreateFrame("Frame", "TalorianAuctionFrame", UIParent), "TalorianAuctionFrame", 296, 356, false, true)
-
-        local aucEmb = PS.MakeMedallion(f, 20, "ii_forge", "Interface\\Icons\\INV_Enchant_EssenceCosmicGreater", false)
-        aucEmb:SetPoint("TOPLEFT", 10, -8)
-        f._emblem = aucEmb
-
-        local title = PS.MakeText(f, "H", 13.5, "GameFontNormal")
-        title:SetPoint("TOPLEFT", 34, -10)
-        title:SetText("|cfffce08cАукцион: поглощение|r")
-
-        local closeBtn = CreateFrame("Button", nil, f)
-        closeBtn:SetSize(22, 22)
-        closeBtn:SetPoint("TOPRIGHT", -6, -6)
-        local cx = closeBtn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-        cx:SetPoint("CENTER", 0, 0)
-        cx:SetText("X")
-        PS.StyleClose(closeBtn, 22)
-        closeBtn:SetScript("OnClick", function()
-            TalorianTP_DB = TalorianTP_DB or {}
-            TalorianTP_DB.hideAuctionPanel = true
-            aucForceOpen = false
-            f:Hide()
-        end)
-
-        local sub = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-        sub:SetPoint("TOPLEFT", 10, -28)
-        sub:SetWidth(276)
-        sub:SetJustifyH("LEFT")
-        f.sub = sub
-
-        local maxRows = 10
-        for i = 1, maxRows do
-            local r = CreateFrame("Button", nil, f)
-            r:SetSize(276, 26)
-            r:SetPoint("TOPLEFT", 10, -48 - (i - 1) * 28)
-            r.rowIdx = i
-
-            local bg = r:CreateTexture(nil, "BACKGROUND")
-            bg:SetAllPoints()
-            bg:SetTexture(0.14, 0.12, 0.10, (i % 2 == 0) and 0.65 or 0.35)
-            r.bg = bg
-
-            local ic = r:CreateTexture(nil, "ARTWORK")
-            ic:SetSize(20, 20)
-            ic:SetPoint("LEFT", 3, 0)
-            ic:SetTexCoord(0.08, 0.92, 0.08, 0.92)
-            r.icon = ic
-
-            local nm = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-            nm:SetPoint("TOPLEFT", ic, "TOPRIGHT", 6, 0)
-            nm:SetPoint("RIGHT", r, "RIGHT", -96, 0)
-            nm:SetJustifyH("LEFT")
-            if nm.SetWordWrap then nm:SetWordWrap(false) end
-            r.nameTxt = nm
-
-            local inf = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-            inf:SetPoint("BOTTOMLEFT", ic, "BOTTOMRIGHT", 6, 0)
-            inf:SetPoint("RIGHT", r, "RIGHT", -96, 0)
-            inf:SetJustifyH("LEFT")
-            if inf.SetWordWrap then inf:SetWordWrap(false) end
-            r.infoTxt = inf
-
-            local rTop = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-            rTop:SetPoint("TOPRIGHT", -4, -1)
-            rTop:SetJustifyH("RIGHT")
-            r.gainTxt = rTop
-
-            local rBot = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-            rBot:SetPoint("BOTTOMRIGHT", -4, 1)
-            rBot:SetJustifyH("RIGHT")
-            r.priceTxt = rBot
-
-            r:SetScript("OnEnter", function(self)
-                local cd = self.candData
-                if not cd then return end
-                self.bg:SetTexture(0.26, 0.21, 0.12, 0.80)
-                if TTP.IsCombatLocked() then return end
-                PS.AnchorSideTooltip(GameTooltip, self, f)
-                GameTooltip:ClearLines()
-                if cd.auctionIndex and type(GetAuctionItemInfo) == "function" and GetAuctionItemInfo("list", cd.auctionIndex) then
-                    pcall(GameTooltip.SetAuctionItem, GameTooltip, "list", cd.auctionIndex)
-                elseif cd.link then
-                    pcall(GameTooltip.SetHyperlink, GameTooltip, cd.link)
-                end
-                GameTooltip:AddLine(" ")
-                if cd.needsForgeCheck then
-                    GameTooltip:AddDoubleLine(
-                        "Статус поглощения:",
-                        string.format("Ковка (%s -> 90%%, до +%s статов)", cd.doneTierName or "", FormatStatValue(cd.remainStats or 0)),
-                        0.95, 0.88, 0.72, 1, 0.82, 0.2
-                    )
-                    GameTooltip:AddLine("Откройте предмет, чтобы проверить тир ковки конкретных лотов.", 0.85, 0.82, 0.75, true)
-                else
-                    GameTooltip:AddDoubleLine(
-                        "Апгрейд ковки:",
-                        string.format("%s (+%d%% -> +%s статов)", cd.lotTierName or "?", cd.gainNowPct or 0, FormatStatValue(cd.gainNowStats or 0)),
-                        0.95, 0.88, 0.72, 0.25, 1, 0.5
-                    )
-                    if (cd.remainStats or 0) > (cd.gainNowStats or 0) then
-                        GameTooltip:AddDoubleLine("Потенциал до 90%:", "+" .. FormatStatValue(cd.fullMaxStats or cd.remainStats or 0) .. " статов", 0.85, 0.82, 0.75, 0.38, 0.75, 0.98)
-                    end
-                end
-                local ap = rawget(_G, "AttuneParser")
-                if ap and ap.IsItemBlacklisted and ap:IsItemBlacklisted(cd.itemId, cd.lotTier) then
-                    GameTooltip:AddLine("Предмет в черном списке автопродажи!", 1, 0.4, 0.4)
-                end
-                if cd.primeRow then
-                    GameTooltip:AddLine("Клик: открыть лоты | Shift+клик: ссылка", 0.4, 1, 0.5)
-                else
-                    GameTooltip:AddLine("Клик: подставить имя в поиск | Shift+клик: ссылка", 0.8, 0.75, 0.65)
-                end
-                GameTooltip:Show()
-            end)
-            r:SetScript("OnLeave", function(self)
-                GameTooltip:Hide()
-                self.bg:SetTexture(0.14, 0.12, 0.10, (self.rowIdx % 2 == 0) and 0.65 or 0.35)
-            end)
-            r:SetScript("OnClick", function(self)
-                local cd = self.candData
-                if not cd then return end
-                if IsModifiedClick and IsModifiedClick("CHATLINK") and cd.itemId then
-                    local ap = rawget(_G, "AttuneParser")
-                    if ap and ap.InsertItemLink then
-                        ap:InsertItemLink(cd.itemId, cd.link, cd.name, cd.quality)
-                    elseif cd.link and type(ChatEdit_InsertLink) == "function" then
-                        ChatEdit_InsertLink(cd.link)
-                    end
-                    return
-                end
-                local pah = rawget(_G, "PrimeAH")
-                if pah and pah.frame and pah.frame:IsShown() then
-                    if cd.primeLot and pah.panels and pah.panels.itemBuy and pah.panels.itemBuy:IsShown() and pah.panels.itemBuy.Select then
-                        pcall(pah.panels.itemBuy.Select, pah.panels.itemBuy, cd.primeLot)
-                        return
-                    elseif cd.primeRow then
-                        if cd.commodity and pah.ShowCommodityBuy then
-                            pcall(pah.ShowCommodityBuy, cd.primeRow)
-                        elseif pah.ShowItemBuy then
-                            pcall(pah.ShowItemBuy, cd.primeRow)
-                        end
-                        return
-                    end
-                end
-                if _G.BrowseName and _G.BrowseName:IsVisible() and cd.name then
-                    _G.BrowseName:SetText(cd.name)
-                end
-            end)
-            r:Hide()
-            aucRows[i] = r
-        end
-
-        local foot = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-        foot:SetPoint("BOTTOMLEFT", 10, 8)
-        foot:SetText("|cffb0a080/ttp auc | /ttp aucreset - сброс позиции|r")
-
-        f:Hide()
-        aucFrame = f
-        return f
-    end
-
-    local function UpdatePrimeRowBadges()
-        local pah = rawget(_G, "PrimeAH")
-        if not (pah and pah.browse and pah.browse.list and type(pah.browse.list.rows) == "table") then return end
-        local ap = rawget(_G, "AttuneParser")
-        if not (ap and ap.GetItemInfo) then return end
-        for _, row in ipairs(pah.browse.list.rows) do
-            if row and row:IsShown() and row.data and row.data.entry and row.cells and row.cells[4] then
-                local d = row.data
-                local lk = "item:" .. d.entry .. ":0:0:0:0:0:" .. (d.randProp or 0)
-                local usable, accOk = ap:CanHeroAbsorb(d.entry, lk)
-                local badgeTxt = nil
-                if usable then
-                    local info = ap:GetItemInfo(d.entry, lk)
-                    if info and not info.isCompleted then
-                        if ap.IsItemBlacklisted and ap:IsItemBlacklisted(d.entry) then
-                            badgeTxt = "|cffff6060ЧС|r"
-                        elseif info.isNew then
-                            badgeTxt = string.format("|cff40ff40+%d%%|r", info.newBasePct or 20)
-                        else
-                            badgeTxt = "|cffffd200<90%|r"
-                        end
-                    end
-                elseif accOk then
-                    local info = ap:GetItemInfo(d.entry, lk)
-                    if info and not info.isCompleted then
-                        badgeTxt = "|cff38bdf8Тв|r"
-                    end
-                end
-                if badgeTxt then
-                    if not row._ttpBadge then
-                        local fs = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-                        fs:SetJustifyH("RIGHT")
-                        row._ttpBadge = fs
-                    end
-                    local anchorCell = (pah.browse.list.detailKind and row.cells[3]) or row.cells[4]
-                    row._ttpBadge:ClearAllPoints()
-                    row._ttpBadge:SetPoint("RIGHT", anchorCell, "LEFT", -4, 0)
-                    row._ttpBadge:SetText(badgeTxt)
-                    row._ttpBadge:Show()
-                elseif row._ttpBadge then
-                    row._ttpBadge:Hide()
-                end
-            elseif row and row._ttpBadge then
-                row._ttpBadge:Hide()
-            end
-        end
-    end
-
-    local function PositionAuctionButton(b, anchor)
-        local pos = TalorianTP_DB and TalorianTP_DB.aucBtnPos
-        if pos and pos.pt then
-            b:ClearAllPoints()
-            b:SetPoint(pos.pt, UIParent, pos.relPt or pos.pt, pos.x or 0, pos.y or 0)
-            return
-        end
-        b:ClearAllPoints()
-        if anchor then
-            local bottomY = anchor.GetBottom and anchor:GetBottom() or 60
-            if bottomY >= 34 then
-                b:SetPoint("TOPLEFT", anchor, "BOTTOMLEFT", 315, -3)
-            else
-                b:SetPoint("TOPRIGHT", anchor, "TOPRIGHT", -32, -2)
-            end
-        else
-            b:SetPoint("TOP", UIParent, "TOP", 180, -24)
-        end
-    end
-
-    local function EnsureAuctionButton(candsCount, newCount, anchor)
-        if not aucBtn then
-            local b = CreateFrame("Button", "TalorianAuctionButton", UIParent)
-            b:SetSize(146, 24)
-            b:SetFrameStrata("DIALOG")
-            b:SetFrameLevel(42)
-            b:SetClampedToScreen(true)
-            b:SetMovable(true)
-            b:RegisterForClicks("LeftButtonUp")
-            b:RegisterForDrag("RightButton")
-            ApplyAuctionButtonSkin(b)
-
-            local bt = b:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-            bt:SetPoint("CENTER", 0, 0)
-            b.txt = bt
-
-            b:SetScript("OnMouseDown", function(self, btn)
-                if btn == "LeftButton" then
-                    self.down = true
-                    PaintPanelBtnTextures(self)
-                end
-            end)
-            b:SetScript("OnMouseUp", function(self)
-                self.down = nil
-                PaintPanelBtnTextures(self)
-            end)
-            b:SetScript("OnDragStart", function(self)
-                self:StartMoving()
-            end)
-            b:SetScript("OnDragStop", function(self)
-                self:StopMovingOrSizing()
-                local pt, _, relPt, x, y = self:GetPoint()
-                if pt then
-                    TalorianTP_DB = TalorianTP_DB or {}
-                    TalorianTP_DB.aucBtnPos = { pt = pt, relPt = relPt or pt, x = x or 0, y = y or 0 }
-                end
-            end)
-            b:SetScript("OnClick", function()
-                TalorianTP_DB = TalorianTP_DB or {}
-                if aucFrame and aucFrame:IsShown() then
-                    TalorianTP_DB.hideAuctionPanel = true
-                    aucForceOpen = false
-                else
-                    TalorianTP_DB.hideAuctionPanel = false
-                    aucForceOpen = true
-                end
-                if TalorianTP_RefreshAuctionHelper then TalorianTP_RefreshAuctionHelper() end
-            end)
-            b:SetScript("OnEnter", function(self)
-                GameTooltip:SetOwner(self, "ANCHOR_TOP")
-                GameTooltip:AddLine("TalorianTP: Поглощение аука", 1, 0.82, 0)
-                GameTooltip:AddLine("Автономная кнопка для поиска и поглощения вещей на аукционе.", 0.9, 0.9, 0.9, true)
-                GameTooltip:AddLine("ЛКМ: открыть/скрыть список", 0.3, 1, 0.4)
-                GameTooltip:AddLine("ПКМ + перетащить: переместить (/ttp aucreset - сброс)", 0.75, 0.78, 0.85)
-                GameTooltip:Show()
-            end)
-            b:SetScript("OnLeave", function() GameTooltip:Hide() end)
-
-            local chkAcc = 0
-            b:SetScript("OnUpdate", function(self, el)
-                chkAcc = chkAcc + (el or 0)
-                if chkAcc < 0.25 then return end
-                chkAcc = 0
-                if not aucOpenByEvent and not GetActiveAuctionAnchor() then
-                    self:Hide()
-                    if aucFrame then aucFrame:Hide() end
-                end
-            end)
-            aucBtn = b
-        end
-
-        PositionAuctionButton(aucBtn, anchor)
-        if (newCount or 0) > 0 then
-            aucBtn.txt:SetText(string.format("|cff40ff40Нов: %d|r |cffffd200(%d)|r", newCount, candsCount or 0))
-        elseif (candsCount or 0) > 0 then
-            aucBtn.txt:SetText(string.format("|cffffd200Поглощение (%d)|r", candsCount))
-        else
-            aucBtn.txt:SetText("|cffffd200Поглощение аука|r")
-        end
-        aucBtn:Show()
-    end
-
-    local function RefreshAuctionPanel()
-        if type(TalorianTP.IsBlockEnabled) == "function" and not TalorianTP:IsBlockEnabled("auctionTrade") then
-            if aucFrame then aucFrame:Hide() end
-            if aucBtn then aucBtn:Hide() end
-            return
-        end
-        local anchor, isPrime = GetActiveAuctionAnchor()
-        local isOpen = (anchor ~= nil) or aucOpenByEvent
-        if not isOpen then
-            if aucFrame then aucFrame:Hide() end
-            if aucBtn then aucBtn:Hide() end
-            return
-        end
-
-        if isPrime then
-            pcall(UpdatePrimeRowBadges)
-        end
-
-        local ap = rawget(_G, "AttuneParser")
-        local cands = {}
-        if ap and ap.GetAuctionForgeCandidates then
-            local ok, res = pcall(ap.GetAuctionForgeCandidates, ap)
-            if ok and type(res) == "table" then cands = res end
-        end
-        local newCount = 0
-        for _, cd in ipairs(cands) do
-            if cd.isNew then newCount = newCount + 1 end
-        end
-
-        EnsureAuctionButton(#cands, newCount, anchor)
-
-        local userHid = (TalorianTP_DB and TalorianTP_DB.hideAuctionPanel)
-            or (type(TalorianTP.IsBlockEnabled) == "function" and not TalorianTP:IsBlockEnabled("auctionTrade"))
-        if userHid or (#cands == 0 and not aucForceOpen) then
-            if aucFrame then aucFrame:Hide() end
-            return
-        end
-
-        local f = CreateAuctionHelperFrame()
-        if not f._userMoved then
-            f:ClearAllPoints()
-            if anchor then
-                local rightEdge = anchor.GetRight and anchor:GetRight() or 0
-                local scrW = GetScreenWidth and GetScreenWidth() or 1280
-                if (scrW - rightEdge) >= 302 then
-                    f:SetPoint("TOPLEFT", anchor, "TOPRIGHT", 6, -12)
-                elseif isPrime then
-                    f:SetPoint("TOPRIGHT", anchor, "TOPRIGHT", -10, -76)
-                else
-                    f:SetPoint("TOPRIGHT", UIParent, "TOPRIGHT", -8, -80)
-                end
-            else
-                f:SetPoint("TOP", aucBtn, "BOTTOM", 0, -6)
-            end
-        end
-        f:Show()
-
-        if #cands == 0 then
-            f.sub:SetText(isPrime
-                and "|cffc8bea8Выполните поиск или выберите категорию для поиска поглощений.|r"
-                or  "|cffc8bea8На текущей странице апгрейдов не найдено.|r")
-        elseif #cands > #aucRows then
-            f.sub:SetText(string.format("|cff40ff40Подходит: %d|r |cffc8bea8(новых: %d, топ-%d)|r", #cands, newCount, #aucRows))
-        else
-            f.sub:SetText(string.format("|cff40ff40Подходит: %d|r |cffc8bea8(новых: %d)|r", #cands, newCount))
-        end
-
-        for i = 1, #aucRows do
-            local r = aucRows[i]
-            local cd = cands[i]
-            if cd then
-                r.candData = cd
-                r.icon:SetTexture(select(10, GetItemInfo(cd.link or cd.itemId)) or "Interface\\Icons\\INV_Misc_QuestionMark")
-                local isBl = ap and ap.IsItemBlacklisted and ap:IsItemBlacklisted(cd.itemId, cd.lotTier)
-                local blTag = isBl and " |cffff6060[ЧС]|r" or ""
-                r.nameTxt:SetText((cd.name or ("#" .. cd.itemId)) .. blTag)
-                local tierLbl = cd.needsForgeCheck
-                    and ("|cffffd200[" .. (cd.doneTierName or "Ков") .. "->90%]|r")
-                    or  (TIER_COLORS[cd.lotTier or 0] or "|cff40ff40[Нов]|r")
-                r.infoTxt:SetText(tierLbl .. string.format(" |cffaaaaaa(ilvl %d)|r", cd.ilvl or 0))
-                if cd.needsForgeCheck then
-                    r.gainTxt:SetText(string.format("|cffffd200до +%s|r", FormatStatValue(cd.remainStats or 0)))
-                else
-                    r.gainTxt:SetText(string.format("|cff38bdf8+%d%% / +%s|r", cd.gainNowPct or 0, FormatStatValue(cd.gainNowStats or 0)))
-                end
-                r.priceTxt:SetText(FormatCopper(cd.buyout or cd.minBid))
-                r:Show()
-            else
-                r.candData = nil
-                r:Hide()
-            end
-        end
-    end
-
-    function TalorianTP_RefreshAuctionHelper()
-        if not (TalorianTP_DB and TalorianTP_DB.hideAuctionPanel) then
-            aucForceOpen = true
-        else
-            aucForceOpen = false
-        end
-        RefreshAuctionPanel()
-    end
-
-    function TalorianTP_ResetAuctionPos()
-        if aucFrame then aucFrame._userMoved = false end
-        RefreshAuctionPanel()
-    end
-
-    local function HideLegacyAuctionWidgets()
-        local oldB = rawget(_G, "TalorianAuctionButton")
-        if oldB then oldB:Hide() end
-        local oldF = rawget(_G, "TalorianAuctionFrame")
-        if oldF then oldF:Hide() end
-    end
-
-    local function OnBlizzAuctionHide()
-        aucOpenByEvent = false
-        if not GetActiveAuctionAnchor() then
-            if aucFrame then aucFrame:Hide() end
-            if aucBtn then aucBtn:Hide() end
-        end
-    end
-
-    local function ScheduleAuctionRefresh()
-        local ap = rawget(_G, "AttuneParser")
-        if ap and ap._hasStandaloneAuctionUI then
-            HideLegacyAuctionWidgets()
-            return
-        end
-        if ap and ap.After then
-            ap.After(0.06, RefreshAuctionPanel, "ttp_auc_panel")
-        else
-            RefreshAuctionPanel()
-        end
-    end
-
-    local function RegisterParserAuctionCallbacks()
-        local ap = rawget(_G, "AttuneParser")
-        if ap and ap.RegisterCallback and not ap._ttpAucCbDone then
-            ap._ttpAucCbDone = true
-            ap:RegisterCallback("AUCTION_FORGE_UPDATED", ScheduleAuctionRefresh)
-            ap:RegisterCallback("FORGE_UPDATED", ScheduleAuctionRefresh)
-            ap:RegisterCallback("ATTUNE_UPDATED", ScheduleAuctionRefresh)
-        end
-    end
-
-    local function TryHookAuctionUI()
-        local apCheck = rawget(_G, "AttuneParser")
-        if apCheck and apCheck._hasStandaloneAuctionUI then
-            HideLegacyAuctionWidgets()
-            return
-        end
-        RegisterParserAuctionCallbacks()
-        if not aucHookedBlizz and _G.AuctionFrameBrowse then
-            aucHookedBlizz = true
-            local ab = _G.AuctionFrameBrowse
-            ab:HookScript("OnShow", ScheduleAuctionRefresh)
-            ab:HookScript("OnHide", OnBlizzAuctionHide)
-            if _G.AuctionFrame and _G.AuctionFrame.HookScript then
-                _G.AuctionFrame:HookScript("OnHide", OnBlizzAuctionHide)
-            end
-            if type(hooksecurefunc) == "function" and type(_G.AuctionFrameBrowse_Update) == "function" then
-                hooksecurefunc("AuctionFrameBrowse_Update", ScheduleAuctionRefresh)
-            end
-            if ab:IsShown() then ScheduleAuctionRefresh() end
-        end
-
-        local pah = rawget(_G, "PrimeAH")
-        if not aucHookedPrime and pah and pah.frame then
-            aucHookedPrime = true
-            pah.frame:HookScript("OnShow", ScheduleAuctionRefresh)
-            pah.frame:HookScript("OnHide", function()
-                aucOpenByEvent = false
-                aucForceOpen = false
-                if aucFrame then aucFrame:Hide() end
-                if aucBtn then aucBtn:Hide() end
-            end)
-            if type(hooksecurefunc) == "function" then
-                if type(pah.SetTab) == "function" then
-                    hooksecurefunc(pah, "SetTab", ScheduleAuctionRefresh)
-                end
-                if pah.browse and pah.browse.list and type(pah.browse.list.Refresh) == "function" then
-                    hooksecurefunc(pah.browse.list, "Refresh", ScheduleAuctionRefresh)
-                end
-                if pah.panels and pah.panels.itemBuy and pah.panels.itemBuy.ItemList and type(pah.panels.itemBuy.ItemList.Refresh) == "function" then
-                    hooksecurefunc(pah.panels.itemBuy.ItemList, "Refresh", ScheduleAuctionRefresh)
-                end
-            end
-            if pah.frame:IsShown() then ScheduleAuctionRefresh() end
-        end
-    end
-
-    local forgeTradeCbRegistered = false
-    local function OnForgeViewUpdated(ev, ctx)
-        local view = (ev == "FORGE_VIEW_UPDATED") and ctx or ev
-        if view ~= "TRADE" then return end
-        local apCheck = rawget(_G, "AttuneParser")
-        if apCheck and apCheck._hasStandaloneTradeAlert then return end
-        if not (_G.TradeFrame and _G.TradeFrame:IsShown()) then return end
-        local ap = rawget(_G, "AttuneParser")
-        if not (ap and ap.GetInspectTradeCandidates) then return end
-        local cands = ap:GetInspectTradeCandidates("TRADE")
-        if #cands == 0 then
-            lastTradeAlertKey = nil
-            return
-        end
-        local top = cands[1]
-        local key = #cands .. ":" .. (top.itemId or 0) .. ":" .. (top.gainNowStats or 0)
-        if key == lastTradeAlertKey then return end
-        lastTradeAlertKey = key
-        TTP.Chat(string.format(
-            "%sОбмен: доступно |cff40ff40%d|r предм. для поглощения (топ: %s %s, +%d%% / +%s статов).",
-            ADDON_PREFIX, #cands, top.name or ("#" .. (top.itemId or 0)), top.instanceTierName or "", top.gainNowPct or 0, FormatStatValue(top.gainNowStats or 0)
-        ))
-    end
-
-    local function EnsureForgeTradeCallback()
-        if forgeTradeCbRegistered then return end
-        local ap = rawget(_G, "AttuneParser")
-        if ap and ap.RegisterCallback then
-            forgeTradeCbRegistered = true
-            ap:RegisterCallback("FORGE_VIEW_UPDATED", OnForgeViewUpdated)
-        end
-    end
-
-    local helperEv = CreateFrame("Frame")
-    helperEv:RegisterEvent("ADDON_LOADED")
-    helperEv:RegisterEvent("PLAYER_LOGIN")
-    helperEv:RegisterEvent("AUCTION_HOUSE_SHOW")
-    helperEv:RegisterEvent("AUCTION_HOUSE_CLOSED")
-    helperEv:RegisterEvent("TRADE_CLOSED")
-    helperEv:SetScript("OnEvent", function(_, event, a1)
-        if event == "ADDON_LOADED" and (a1 == "Blizzard_AuctionUI" or a1 == "PrimeAuctionHouse" or a1 == "TalorianTP" or a1 == "AttuneParser") then
-            TryHookAuctionUI()
-            EnsureForgeTradeCallback()
-        elseif event == "PLAYER_LOGIN" then
-            TryHookAuctionUI()
-            EnsureForgeTradeCallback()
-        elseif event == "AUCTION_HOUSE_SHOW" then
-            aucOpenByEvent = true
-            TryHookAuctionUI()
-            ScheduleAuctionRefresh()
-        elseif event == "AUCTION_HOUSE_CLOSED" then
-            aucOpenByEvent = false
-            aucForceOpen = false
-            if aucFrame then aucFrame:Hide() end
-            if aucBtn then aucBtn:Hide() end
-        elseif event == "TRADE_CLOSED" then
-            lastTradeAlertKey = nil
-        end
-    end)
-    TryHookAuctionUI()
-    EnsureForgeTradeCallback()
 end

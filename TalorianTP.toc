@@ -2,11 +2,11 @@
 ## Title: |cff38bdf8TalorianTP|r
 ## Notes: Автоматический телепорт и помощник спутника Талориана (WoW Prime)
 ## Author: DeepSeek & Soodoesqai
-## Version: 4.4.4
+## Version: 4.5.0
 ## SavedVariables: TalorianTP_DB
-## OptionalDeps: AttuneParser, AttuneAtlas, WCollections, PrimeAttuneCore, PrimeAuctionHouse, PrimeHub
+## Dependencies: AttuneParser
+## OptionalDeps: AttuneAtlas, WCollections, PrimeAttuneCore, PrimeAuctionHouse, PrimeHub
 
-TalorianLootDB.lua
 TalorianTP_Skin.lua
 TalorianTP.lua
 TalorianTP_Analysis.lua

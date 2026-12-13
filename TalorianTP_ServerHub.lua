@@ -1,11 +1,12 @@
 -- TalorianTP_ServerHub.lua - Hardmode Server Control Hub (Tab 5, Retinue, GoldVault, Pepe, Build Presets, 3D-HUD, P2P)
+local AP = rawget(_G, "AttuneParser")
 local TTP = rawget(_G, "TalorianTP")
 local NS = TTP and TTP._ns
-if not NS then return end
+if not (AP and NS) then return end
 
 local CheckAndMarkTalorian = NS.CheckAndMarkTalorian
 local UpdateAllSecureButtonsMacro = NS.UpdateAllSecureButtonsMacro
-local Utf8CropChars = NS.Utf8CropChars
+local Utf8CropChars = AP.Utf8CropChars
 
 ---------------------------------------------------------------------------
 -- Hardmode Server Control Hub (отдельный модуль TalorianTP_ServerHub.lua)
@@ -15,37 +16,12 @@ local math_floor, math_max, math_min, math_sqrt = math.floor, math.max, math.min
 local math_atan2 = math.atan2 or function(y, x) return math.atan(y, x) end
 local tonumber, tostring, pairs, ipairs = tonumber, tostring, pairs, ipairs
 
-local IsServerAddonMsg = TTP.IsServerAddonMsg
-
-local function TouchGlobalWhispAt()
-    if type(GetTime) ~= "function" then return end
-    local ap = rawget(_G, "AttuneParser")
-    if type(ap) == "table" then ap._lastAddonWhispAt = GetTime() end
-end
-
-local function SendAddonWhisp(prefix, body)
-    if type(SendAddonMessage) ~= "function" then return false end
-    local me = type(UnitName) == "function" and UnitName("player")
-    if not me or me == "" then return false end
-    TouchGlobalWhispAt()
-    return pcall(SendAddonMessage, prefix, body or "", "WHISPER", me)
-end
-
-local function SendSrv(prefix, body)
-    TouchGlobalWhispAt()
-    if type(SendServerMessage) == "function" then
-        if body ~= nil then
-            return pcall(SendServerMessage, prefix, tostring(body))
-        end
-        return pcall(SendServerMessage, prefix)
-    end
-    return SendAddonWhisp(prefix, body and tostring(body) or "")
-end
-
-local function HasBit(mask, bitIdx)
-    mask = tonumber(mask) or 0
-    return math_floor(mask / (2 ^ bitIdx)) % 2 == 1
-end
+local IsServerAddonMsg = AP.IsServerAddonMsg
+local SendAddonWhisp = AP.SendServerWhisp
+local SendSrv = AP.SendPrimeMessage
+local HasBit = AP.HasBit
+local FormatShortNum = AP.FormatShortNum
+local FormatGold = AP.FormatGold
 
 local function IsFiniteNum(v)
     return type(v) == "number" and v == v and v ~= math.huge and v ~= -math.huge
@@ -62,26 +38,6 @@ local function CountBits(mask)
         mask = math_floor(mask / 2)
     end
     return n
-end
-
-local function FormatShortNum(v)
-    v = tonumber(v) or 0
-    if v >= 1e9 then return string.format("%.2f млрд", v / 1e9)
-    elseif v >= 1e6 then return string.format("%.2f млн", v / 1e6)
-    elseif v >= 1e3 then return string.format("%.1f тыс.", v / 1e3)
-    end
-    return string.format("%.0f", v)
-end
-
-local function FormatGold(copper)
-    copper = math_floor(math_max(0, tonumber(copper) or 0))
-    local g = math_floor(copper / 10000)
-    local s = math_floor((copper % 10000) / 100)
-    local gs = tostring(g):reverse():gsub("(%d%d%d)", "%1 "):reverse():gsub("^%s+", "")
-    if s > 0 then
-        return string.format("%s зол. %02d сер.", gs, s)
-    end
-    return gs .. " зол."
 end
 
 local function NormGuidHex(g)
@@ -297,16 +253,18 @@ local stateSyncQueue, stateSyncLast = {}, 0
 queueDriver:Hide()
 queueDriver:SetScript("OnUpdate", function(self)
     local now = GetTime()
-    if #pepeQueue > 0 and (now - pepeLastSend) >= 0.36 then
-        local b = table.remove(pepeQueue, 1)
-        DispatchPepeBody(b)
+    local ap = rawget(_G, "AttuneParser")
+    local lastG = (type(ap) == "table" and tonumber(ap._lastAddonWhispAt)) or 0
+    local holdG = (type(ap) == "table" and tonumber(ap._whisperHoldUntil)) or 0
+    if #pepeQueue > 0 and (now - pepeLastSend) >= 0.46 then
+        if now >= holdG and (now - lastG) >= 0.44 then
+            local b = table.remove(pepeQueue, 1)
+            DispatchPepeBody(b)
+        end
     elseif buildRunning and #buildQueue > 0 and (now - buildLastSend) >= 0.28 then
         RunNextBuildStep()
-    elseif #stateSyncQueue > 0 and (now - stateSyncLast) >= 0.36 then
-        local ap = rawget(_G, "AttuneParser")
-        local lastG = (type(ap) == "table" and tonumber(ap._lastAddonWhispAt)) or 0
-        local holdG = (type(ap) == "table" and tonumber(ap._whisperHoldUntil)) or 0
-        if now >= holdG and (now - lastG) >= 0.32 then
+    elseif #stateSyncQueue > 0 and (now - stateSyncLast) >= 0.50 then
+        if now >= holdG and (now - lastG) >= 0.44 then
             local job = table.remove(stateSyncQueue, 1)
             stateSyncLast = now
             if type(job) == "function" then pcall(job) end
@@ -339,17 +297,23 @@ function SC:RequestAllStates(force)
         return false
     end
     SC._lastReqAllAt = now
-    if TTP._comp then TTP._comp.retLastReqAt = now end
-    -- Pace all 6 login queries via queueDriver (0.36s gap) so we never burst whispers
+    if TTP._comp then
+        TTP._comp.retLastReqAt = now
+        TTP._comp.retReqPendingAt = 0
+    end
+    local skipRetGet = (not force) and SC.ret.loaded and SC.ret.lastRecvAt and (now - SC.ret.lastRecvAt) < 3.0
+    -- Pace all login queries via queueDriver (0.36s gap) so we never burst whispers
     -- into the server's 250ms anti-flood and drop FrameXML syncs like Paragon/SlotSockets.
     stateSyncQueue = {
         function() SendSrv("ACMSG_TALORIAN", "get") end,
-        function() SendAddonWhisp("ACMSG_PRIMERET", "get") end,
-        function() SendAddonWhisp("ACMSG_GOLDVAULT", "get") end,
-        function() SC:SendPepeQueued("req") end,
-        function() SendAddonWhisp("ACMSG_DUNGEON_LEVEL_INFO_REQUEST", "") end,
-        function() SendAddonWhisp("ACMSG_AOE_LOOT_TOGGLE", "") end,
     }
+    if not skipRetGet then
+        stateSyncQueue[#stateSyncQueue + 1] = function() SendAddonWhisp("ACMSG_PRIMERET", "get") end
+    end
+    stateSyncQueue[#stateSyncQueue + 1] = function() SendAddonWhisp("ACMSG_GOLDVAULT", "get") end
+    stateSyncQueue[#stateSyncQueue + 1] = function() SC:SendPepeQueued("req") end
+    stateSyncQueue[#stateSyncQueue + 1] = function() SendAddonWhisp("ACMSG_DUNGEON_LEVEL_INFO_REQUEST", "") end
+    stateSyncQueue[#stateSyncQueue + 1] = function() SendAddonWhisp("ACMSG_AOE_LOOT_TOGGLE", "") end
     stateSyncLast = now
     queueDriver:Show()
     SC:SyncPepeFromGlobal()
@@ -1362,6 +1326,12 @@ ev:SetScript("OnEvent", function(_, event, a1, a2, a3, a4)
             if f[10] ~= nil then SC.ret.knownTal = (f[10] == "1") end
             if f[11] ~= nil then SC.ret.knownKl = (f[11] == "1") end
             SC.ret.loaded = true
+            local nowRecv = GetTime()
+            SC.ret.lastRecvAt = nowRecv
+            if TTP._comp then
+                TTP._comp.retLastReqAt = nowRecv
+                TTP._comp.retReqPendingAt = 0
+            end
             if prevNearTal ~= SC.ret.near[2] then
                 UpdateAllSecureButtonsMacro()
                 if SC.ret.near[2] then CheckAndMarkTalorian(false) end
@@ -1409,49 +1379,29 @@ ev:SetScript("OnEvent", function(_, event, a1, a2, a3, a4)
                     UpdateAllSecureButtonsMacro()
                 end
             end
-        elseif a1 == "ASMSG_PARAGON_DATA_RESPONSE" or a1 == "ASMSG_PARAGON_XP" or a1 == "ASMSG_NECK_INFO" then
-            local lvl, xp, nxt, mx, bp
-            local function markParagonHT()
-                mx = 1000
-                bp = 0
-                if not SC.neck.isParagonHT then
-                    SC.neck.sessionStart = 0
-                    SC.neck.gainedXP = 0
-                    SC.neck.prevAbs = nil
-                    SC.neck.ratePerHr = 0
-                    SC.neck.etaSec = 0
-                end
-                SC.neck.isParagonHT = true
-            end
-            if a1 == "ASMSG_PARAGON_DATA_RESPONSE" then
-                local kv = {}
-                for k, v in msg:gmatch("([^:;]+):([^;]*)") do kv[k] = v end
-                if kv.level == nil then return end
-                lvl = tonumber(kv.level) or 0
-                xp = tonumber(kv.experience) or 0
-                nxt = tonumber(kv.expMax) or 0
-                markParagonHT()
-            elseif a1 == "ASMSG_PARAGON_XP" then
-                local e, r, lv = strsplit("\t", msg)
-                lvl = tonumber(lv) or 0
-                xp = tonumber(e) or 0
-                nxt = tonumber(r) or 0
-                markParagonHT()
-            else
-                local sd = rawget(_G, "serverData")
-                if SC.neck.isParagonHT or (type(sd) == "table" and (tonumber(sd.level) or 0) > 0) then
-                    return
-                end
-                local l, x, nx, mxx, bpp = strsplit(":", msg)
-                lvl = tonumber(l) or 0; xp = tonumber(x) or 0; nxt = tonumber(nx) or 0
-                mx = tonumber(mxx) or 1000; bp = tonumber(bpp) or 0
-                if lvl <= 0 and xp <= 0 and nxt <= 0 then return end
-            end
-            SC:UpdateParagonProgress(lvl, xp, nxt, mx, bp)
-            NotifyUI()
         end
     end
 end)
+
+if AP.RegisterCallback then
+    AP:RegisterCallback("PARAGON_UPDATED", function(_, p)
+        if type(p) ~= "table" then return end
+        local lvl = tonumber(p.level) or 0
+        local xp = tonumber(p.curXP) or 0
+        local nxt = tonumber(p.maxXP) or 0
+        if lvl <= 0 and xp <= 0 and nxt <= 0 then return end
+        if p.isParagonHT and not SC.neck.isParagonHT then
+            SC.neck.sessionStart = 0
+            SC.neck.gainedXP = 0
+            SC.neck.prevAbs = nil
+            SC.neck.ratePerHr = 0
+            SC.neck.etaSec = 0
+            SC.neck.isParagonHT = true
+        end
+        SC:UpdateParagonProgress(lvl, xp, nxt, p.maxLvl or 1000, p.bonusPct or 0)
+        NotifyUI()
+    end)
+end
 
 ---------------------------------------------------------------------------
 -- 7. Tab 5 UI Builder ("Сервер и Билды") inside TalorianTP
@@ -1933,386 +1883,31 @@ end
 end
 
 ---------------------------------------------------------------------------
--- 9. P2P проверка версий (TTP_VER), окно предложения обновить и копируемая ссылка
+-- 9. P2P проверка версий (TTP_VER) через общий модуль AttuneParser
 ---------------------------------------------------------------------------
-do
-    local TTP = TalorianTP
-    local PS = TTP.Skin
-    local VER_PREFIX = "TTP_VER"
-    local ADDON_TITLE = "TalorianTP"
-    local CHANNEL_COOLDOWN = 45
-    local REPLY_COOLDOWN = 10
-
-    local remoteBestVer = nil
-    local remoteBestSender = nil
-    local promptedDay = nil
-    local pendingPrompt = false
-    local lastSentAt = {}
-    local lastReplyAt = {}
-    local promptFrame, linkFrame
-
-    local function RegisterDlgSpecial(name)
-        if not name or type(UISpecialFrames) ~= "table" then return end
-        for i = 1, #UISpecialFrames do
-            if UISpecialFrames[i] == name then return end
-        end
-        table.insert(UISpecialFrames, name)
-    end
-
-    local function MakeDlgBtn(parent, w, h, text, kind)
-        local b = CreateFrame("Button", nil, parent)
-        b:SetSize(w, h)
-        b:RegisterForClicks("LeftButtonUp")
-        PS.StyleBtn(b, kind or "dark")
-        local fs = PS.MakeText(b, "B", 11.5)
-        fs:SetPoint("CENTER", 0, 0)
-        fs:SetText(text or "")
-        b.label = fs
-        return b
-    end
-
-    TTP._verTimerQueue = TTP._verTimerQueue or {}
-    TTP._verTimerFrame = TTP._verTimerFrame or CreateFrame("Frame")
-    TTP._verTimerFrame:Hide()
-    TTP._verTimerFrame:SetScript("OnUpdate", function(self, el)
-        local dt = (type(el) == "number" and el > 0) and el or 0.05
-        local q = TTP._verTimerQueue
-        local i = 1
-        while i <= #q do
-            local item = q[i]
-            item.rem = item.rem - dt
-            if item.rem <= 0 then
-                table.remove(q, i)
-                pcall(item.fn)
-            else
-                i = i + 1
-            end
-        end
-        if #q == 0 then self:Hide() end
-    end)
-
-    local function DeferCall(delay, fn, key)
-        local q = TTP._verTimerQueue
-        if key then
-            for i = #q, 1, -1 do
-                if q[i].key == key then
-                    table.remove(q, i)
-                end
-            end
-        end
-        q[#q + 1] = { rem = tonumber(delay) or 0, fn = fn, key = key }
-        TTP._verTimerFrame:Show()
-    end
-
-    local function ParseVersion(v)
-        if type(v) ~= "string" then return nil end
-        local maj, min, pat = v:match("^%s*[vV]?(%d+)%.(%d+)%.?(%d*)%s*$")
-        maj = tonumber(maj)
-        min = tonumber(min)
-        pat = tonumber(pat) or 0
-        if not maj or not min or maj > 99 or min > 999 or pat > 9999 then return nil end
-        return maj, min, pat
-    end
-
-    function TTP:CompareVersions(a, b)
-        local a1, a2, a3 = ParseVersion(a)
-        local b1, b2, b3 = ParseVersion(b)
-        if not a1 or not b1 then return 0 end
-        if a1 ~= b1 then return (a1 > b1) and 1 or -1 end
-        if a2 ~= b2 then return (a2 > b2) and 1 or -1 end
-        if a3 ~= b3 then return (a3 > b3) and 1 or -1 end
-        return 0
-    end
-
-    function TTP:GetUpdateTodayKey()
-        if type(TTP._GetTodayKey) == "function" then
-            return tostring(TTP._GetTodayKey())
-        end
-        if type(date) == "function" then
-            local ok, s = pcall(date, "%Y-%m-%d")
-            if ok and type(s) == "string" and s ~= "" then return s end
-        end
-        if type(time) == "function" then
-            return tostring(math.floor((tonumber(time()) or 0) / 86400))
-        end
-        return "day-0"
-    end
-
-    local function EnsureUpdateDB()
-        TalorianTP_DB = TalorianTP_DB or {}
-        return TalorianTP_DB
-    end
-
-    function TTP:GetAvailableUpdateVersion()
-        if remoteBestVer and TTP:CompareVersions(remoteBestVer, TTP.VERSION) > 0 then
-            return remoteBestVer, remoteBestSender
-        end
-        return nil, nil
-    end
-
-    function TTP:IsUpdateDismissedToday()
-        local db = EnsureUpdateDB()
-        return db.updateDismissDay == TTP:GetUpdateTodayKey()
-    end
-
-    local function CreateHubDialog(name, w, h, yOff, titleText)
-        local f = CreateFrame("Frame", name, UIParent)
-        f:SetSize(w, h)
-        f:SetPoint("CENTER", UIParent, "CENTER", 0, yOff)
-        f:SetFrameStrata("DIALOG")
-        f:SetToplevel(true)
-        f:EnableMouse(true)
-        f:SetMovable(true)
-        f:RegisterForDrag("LeftButton")
-        f:SetScript("OnDragStart", f.StartMoving)
-        f:SetScript("OnDragStop", f.StopMovingOrSizing)
-        f:SetClampedToScreen(true)
-        PS.ApplyWindow(f, 38)
-        RegisterDlgSpecial(name)
-
-        local cl = CreateFrame("Button", nil, f)
-        cl:SetPoint("TOPRIGHT", f, "TOPRIGHT", -10, -9)
-        PS.StyleClose(cl, 22)
-        cl:SetScript("OnClick", function() f:Hide() end)
-
-        if PS.MakeMedallion then
-            local emb = PS.MakeMedallion(f, 24, "hi_qnav", "Interface\\Icons\\Spell_Arcane_TeleportMoonglade", false)
-            emb:SetPoint("TOPLEFT", f, "TOPLEFT", 12, -9)
-        end
-
-        local title = PS.MakeText(f, "H", 14, "GameFontNormal")
-        title:SetPoint("TOPLEFT", f, "TOPLEFT", PS.MakeMedallion and 42 or 14, -13)
-        title:SetText(titleText)
-        return f
-    end
-
-    function TTP:ShowGithubLinkDialog(remoteVer)
-        local url = tostring(TTP.RELEASES_URL or TTP.GITHUB_URL or "https://github.com/Soodoqie/TalorianTP/releases/latest")
-        if not linkFrame then
-            local f = CreateHubDialog("TalorianLinkDialogFrame", 496, 166, -40, "|cffffd200Последний релиз " .. ADDON_TITLE .. " (GitHub)|r")
-
-            f.sub = PS.MakeText(f, "R", 11.5)
-            f.sub:SetPoint("TOPLEFT", f, "TOPLEFT", 16, -52)
-            f.sub:SetPoint("TOPRIGHT", f, "TOPRIGHT", -16, -52)
-            f.sub:SetJustifyH("LEFT")
-
-            local eb = CreateFrame("EditBox", "TalorianLinkDialogEditBox", f)
-            eb:SetSize(464, 26)
-            eb:SetPoint("TOPLEFT", f, "TOPLEFT", 16, -84)
-            if PS.StyleInput then PS.StyleInput(eb) else PS.StyleBox(eb, 0.65) end
-            PS.WireEditBox(eb)
-            PS.ApplyFont(eb, "B", 11.5)
-            if eb.SetTextInsets then eb:SetTextInsets(8, 8, 0, 0) end
-            eb:SetText(url)
-            eb:SetScript("OnEscapePressed", function(self)
-                if self.ClearFocus then self:ClearFocus() end
-                f:Hide()
-            end)
-            eb:SetScript("OnEnterPressed", function(self)
-                if self.HighlightText then self:HighlightText() end
-            end)
-            if eb.HookScript then
-                eb:HookScript("OnEditFocusGained", function(self)
-                    if self.HighlightText then self:HighlightText() end
-                end)
-            else
-                eb:SetScript("OnEditFocusGained", function(self)
-                    if self.HighlightText then self:HighlightText() end
-                end)
-            end
-            eb:SetScript("OnTextChanged", function(self)
-                if self.GetText and self:GetText() ~= url then
-                    self:SetText(url)
-                    if self.HighlightText then self:HighlightText() end
-                end
-            end)
-            eb:SetScript("OnChar", function(self)
-                self:SetText(url)
-                if self.HighlightText then self:HighlightText() end
-            end)
-            f.editBox = eb
-
-            local selBtn = MakeDlgBtn(f, 152, 24, "Выделить ссылку", "gold")
-            selBtn:SetPoint("BOTTOMLEFT", f, "BOTTOMLEFT", 16, 14)
-            selBtn:SetScript("OnClick", function()
-                eb:SetText(url)
-                if eb.SetFocus then eb:SetFocus() end
-                if eb.HighlightText then eb:HighlightText() end
-            end)
-
-            local closeBtn = MakeDlgBtn(f, 110, 24, "Закрыть", "dark")
-            closeBtn:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -16, 14)
-            closeBtn:SetScript("OnClick", function() f:Hide() end)
-
-            f:SetScript("OnHide", function()
-                if eb.ClearFocus then eb:ClearFocus() end
-            end)
-            linkFrame = f
-        end
-
-        local rVer = remoteVer or TTP:GetAvailableUpdateVersion()
-        if rVer then
-            linkFrame.sub:SetText(string.format(
-                "Доступна версия |cff4ade80v%s|r (у вас v%s). Нажмите |cffffd200Ctrl+C|r, чтобы скопировать ссылку на последний релиз:",
-                tostring(rVer), tostring(TTP.VERSION)
-            ))
-        else
-            linkFrame.sub:SetText("Нажмите |cffffd200Ctrl+C|r, чтобы скопировать ссылку на последний релиз на GitHub:")
-        end
-        linkFrame.editBox:SetText(url)
-        linkFrame:Show()
-        if linkFrame.Raise then pcall(linkFrame.Raise, linkFrame) end
-        if linkFrame.editBox.SetFocus then linkFrame.editBox:SetFocus() end
-        if linkFrame.editBox.HighlightText then linkFrame.editBox:HighlightText() end
-        return linkFrame
-    end
-
-    function TTP:ShowUpdatePrompt(remoteVer, force)
-        local rVer = remoteVer or TTP:GetAvailableUpdateVersion()
-        if not rVer or TTP:CompareVersions(rVer, TTP.VERSION) <= 0 then return nil end
-        local today = TTP:GetUpdateTodayKey()
-        if not force then
-            if promptedDay == today or TTP:IsUpdateDismissedToday() then return nil end
-            if TTP.IsCombatLocked() then
-                pendingPrompt = true
-                return nil
-            end
-        end
-        promptedDay = today
-        pendingPrompt = false
-
-        if not promptFrame then
-            local f = CreateHubDialog("TalorianUpdatePromptFrame", 408, 184, -110, "|cffffd200Доступно обновление " .. ADDON_TITLE .. "|r")
-
-            f.body = PS.MakeText(f, "R", 12)
-            if f.body.SetSpacing then f.body:SetSpacing(3) end
-            f.body:SetPoint("TOPLEFT", f, "TOPLEFT", 16, -54)
-            f.body:SetPoint("TOPRIGHT", f, "TOPRIGHT", -16, -54)
-            f.body:SetJustifyH("LEFT")
-
-            local yesBtn = MakeDlgBtn(f, 168, 26, "Да - открыть ссылку", "green")
-            yesBtn:SetPoint("BOTTOMLEFT", f, "BOTTOMLEFT", 16, 16)
-            yesBtn:SetScript("OnClick", function()
-                local v = f._remoteVer
-                f:Hide()
-                TTP:ShowGithubLinkDialog(v)
-            end)
-            f.yesBtn = yesBtn
-
-            local noBtn = MakeDlgBtn(f, 168, 26, "Нет - не сегодня", "dark")
-            noBtn:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -16, 16)
-            noBtn:SetScript("OnClick", function()
-                local db = EnsureUpdateDB()
-                db.updateDismissDay = TTP:GetUpdateTodayKey()
-                f:Hide()
-            end)
-            f.noBtn = noBtn
-
-            promptFrame = f
-        end
-
-        promptFrame._remoteVer = rVer
-        promptFrame.body:SetText(string.format(
-            "Обнаружена более новая версия аддона %s!\nТекущая: |cff94a3b8v%s|r   ->   Новая: |cff4ade80v%s|r\n\nОткрыть окно с копируемой ссылкой на последний релиз?",
-            ADDON_TITLE, tostring(TTP.VERSION), tostring(rVer)
-        ))
-        promptFrame:Show()
-        if promptFrame.Raise then pcall(promptFrame.Raise, promptFrame) end
-        return promptFrame
-    end
-
-    local function SendVerOnChannel(ch, kind, force)
-        if type(SendAddonMessage) ~= "function" then return false end
-        local now = GetTime()
-        if not force and lastSentAt[ch] and (now - lastSentAt[ch]) < CHANNEL_COOLDOWN then
-            return false
-        end
-        lastSentAt[ch] = now
-        return pcall(SendAddonMessage, VER_PREFIX, kind .. ":" .. tostring(TTP.VERSION), ch)
-    end
-
-    function TTP:CheckForUpdates(forceBroadcast)
-        local kind = "Q"
-        if type(IsInGuild) == "function" and IsInGuild() then
-            SendVerOnChannel("GUILD", kind, forceBroadcast)
-        end
-        local inBG = (type(UnitInBattleground) == "function" and UnitInBattleground("player") ~= nil)
-        local nRaid = (type(GetNumRaidMembers) == "function" and GetNumRaidMembers()) or 0
-        local nParty = (type(GetNumPartyMembers) == "function" and GetNumPartyMembers()) or 0
-        if inBG then
-            SendVerOnChannel("BATTLEGROUND", kind, forceBroadcast)
-        elseif nRaid > 0 then
-            SendVerOnChannel("RAID", kind, forceBroadcast)
-        elseif nParty > 0 then
-            SendVerOnChannel("PARTY", kind, forceBroadcast)
-        end
-    end
-
-    local function OnVersionAddonMessage(prefix, msg, dist, sender)
-        if prefix ~= VER_PREFIX or type(msg) ~= "string" then return end
-        local me = type(UnitName) == "function" and UnitName("player") or nil
-        if me and sender then
-            local baseSender = tostring(sender):match("^([^%-]+)") or tostring(sender)
-            if baseSender == me then return end
-        end
-        local kind, ver = msg:match("^([VQ]):([%d%.]+)$")
-        if not kind or not ver then return end
-        local cmp = TTP:CompareVersions(ver, TTP.VERSION)
-        if cmp > 0 then
-            if not remoteBestVer or TTP:CompareVersions(ver, remoteBestVer) > 0 then
-                remoteBestVer = ver
-                remoteBestSender = sender
-                local db = EnsureUpdateDB()
-                db.lastSeenRemoteVer = ver
-            end
+if AP.CreateVersionChecker then
+    AP:CreateVersionChecker({
+        addon = TTP,
+        prefix = "TTP_VER",
+        title = "TalorianTP",
+        framePrefix = "Talorian",
+        urlFallback = "https://github.com/Soodoqie/TalorianTP/releases/latest",
+        medallionTex = "hi_qnav",
+        medallionFallback = "Interface\\Icons\\Spell_Arcane_TeleportMoonglade",
+        linkY = -40,
+        promptY = -110,
+        enterDelay = 4.5,
+        enterTag = "ttp_ver_pew",
+        groupTag = "ttp_ver_group",
+        getDB = function()
+            TalorianTP_DB = TalorianTP_DB or {}
+            return TalorianTP_DB
+        end,
+        onRemoteUpdate = function()
             local mf = rawget(_G, "TalorianMainFrame")
             if mf and mf:IsShown() and type(mf.UpdateSettingsUI) == "function" then
                 pcall(mf.UpdateSettingsUI, mf)
             end
-            if promptedDay ~= TTP:GetUpdateTodayKey() and not TTP:IsUpdateDismissedToday() then
-                if TTP.IsCombatLocked() then
-                    pendingPrompt = true
-                else
-                    TTP:ShowUpdatePrompt(remoteBestVer, false)
-                end
-            end
-        elseif kind == "V" and cmp >= 0 and dist and dist ~= "" and dist ~= "WHISPER" then
-            -- Another peer already broadcasted >= our version on this channel: suppress duplicate replies
-            lastReplyAt[dist] = GetTime()
-        elseif kind == "Q" and cmp < 0 and dist and dist ~= "" and dist ~= "WHISPER" then
-            local now = GetTime()
-            if not lastReplyAt[dist] or (now - lastReplyAt[dist]) >= REPLY_COOLDOWN then
-                lastReplyAt[dist] = now
-                if type(SendAddonMessage) == "function" then
-                    pcall(SendAddonMessage, VER_PREFIX, "V:" .. tostring(TTP.VERSION), dist)
-                end
-            end
-        end
-    end
-
-    local verEv = CreateFrame("Frame")
-    verEv:RegisterEvent("PLAYER_LOGIN")
-    verEv:RegisterEvent("CHAT_MSG_ADDON")
-    verEv:RegisterEvent("PLAYER_ENTERING_WORLD")
-    verEv:RegisterEvent("PARTY_MEMBERS_CHANGED")
-    verEv:RegisterEvent("RAID_ROSTER_UPDATE")
-    verEv:RegisterEvent("PLAYER_REGEN_ENABLED")
-    verEv:SetScript("OnEvent", function(_, event, a1, a2, a3, a4)
-        if event == "PLAYER_LOGIN" then
-            local db = EnsureUpdateDB()
-            if type(db.lastSeenRemoteVer) == "string" and TTP:CompareVersions(db.lastSeenRemoteVer, TTP.VERSION) > 0 then
-                remoteBestVer = db.lastSeenRemoteVer
-            end
-        elseif event == "CHAT_MSG_ADDON" then
-            OnVersionAddonMessage(a1, a2, a3, a4)
-        elseif event == "PLAYER_ENTERING_WORLD" then
-            DeferCall(4.5, function() TTP:CheckForUpdates(false) end, "pew")
-        elseif event == "PARTY_MEMBERS_CHANGED" or event == "RAID_ROSTER_UPDATE" then
-            DeferCall(2.0, function() TTP:CheckForUpdates(false) end, "group")
-        elseif event == "PLAYER_REGEN_ENABLED" then
-            if pendingPrompt and remoteBestVer and promptedDay ~= TTP:GetUpdateTodayKey() and not TTP:IsUpdateDismissedToday() then
-                TTP:ShowUpdatePrompt(remoteBestVer, false)
-            end
-        end
-    end)
+        end,
+    })
 end

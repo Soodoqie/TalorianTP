@@ -1,61 +1,32 @@
 --[[
-    TalorianTP v4.4.4 (WoW Prime)
+    TalorianTP v4.5.0 (WoW Prime)
     Автоматический телепорт и помощник спутника Талориана.
     Полная поддержка кириллицы UTF-8, навигации по госсип-меню WoW Prime,
-    модульной настройки блоков UI, базы предметов TalorianLootDB и интеграции с AttuneParser.
+    модульной настройки блоков UI и глубокой интеграции с AttuneParser.
 ]]--
+
+local AP = rawget(_G, "AttuneParser")
+if not AP then return end
 
 TalorianTP = TalorianTP or {}
 TalorianTP._ns = TalorianTP._ns or {}
 local NS = TalorianTP._ns
-local PS = TalorianTP.Skin
+local PS = TalorianTP.Skin or AP.Skin
+TalorianTP.Skin = PS
 
-local SERVER_PLAYER_DIST = {
-    WHISPER = true, PARTY = true, RAID = true, GUILD = true,
-    OFFICER = true, BATTLEGROUND = true, CHANNEL = true,
-}
-
-function TalorianTP.IsCombatLocked()
-    return (type(InCombatLockdown) == "function" and InCombatLockdown() and true) or false
-end
-
-function TalorianTP.IsInCombat()
-    return TalorianTP.IsCombatLocked()
-        or (type(UnitAffectingCombat) == "function" and UnitAffectingCombat("player") and true)
-        or false
-end
+TalorianTP.IsCombatLocked = AP.IsCombatLocked
+TalorianTP.IsInCombat = AP.IsInCombat
 
 local function Now()
     return (type(GetTime) == "function" and GetTime()) or 0
 end
 
-function TalorianTP.HasBitMask(mask, flag)
-    mask = tonumber(mask) or 0
-    if not flag or flag <= 0 then return false end
-    if bit and bit.band then return bit.band(mask, flag) ~= 0 end
-    return (math.floor(mask / flag) % 2) == 1
-end
-
-function TalorianTP.ClampTwoDiffMask(dMask)
-    local c = 0
-    if TalorianTP.HasBitMask(dMask, 1) or TalorianTP.HasBitMask(dMask, 4) then c = c + 1 end
-    if TalorianTP.HasBitMask(dMask, 2) or TalorianTP.HasBitMask(dMask, 8) then c = c + 2 end
-    return c
-end
-
-function TalorianTP.IsServerAddonMsg(dist, sender)
-    if dist and SERVER_PLAYER_DIST[dist] and sender and sender ~= "" and type(UnitName) == "function" then
-        local me = UnitName("player")
-        local bare = tostring(sender):match("^([^%-]+)") or sender
-        if me and me ~= "" and bare ~= me then
-            return false
-        end
-    end
-    return true
-end
+TalorianTP.HasBitMask = AP.HasBitMask
+TalorianTP.ClampTwoDiffMask = AP.ClampTwoDiffMask
+TalorianTP.IsServerAddonMsg = AP.IsServerAddonMsg
 TalorianTP_DB = TalorianTP_DB or {}
 
-local TALORIAN_VERSION = "4.4.4"
+local TALORIAN_VERSION = "4.5.0"
 TalorianTP.VERSION = TALORIAN_VERSION
 TalorianTP.GITHUB_URL = "https://github.com/Soodoqie/TalorianTP/releases/latest"
 TalorianTP.RELEASES_URL = TalorianTP.GITHUB_URL
@@ -63,14 +34,9 @@ TalorianTP.TELEGRAM_URL = "https://t.me/sodooqie"
 local MAIN_W = 896
 local ADDON_PREFIX = "|cff38bdf8[Talorian]|r "
 
-function TalorianTP.Chat(msg)
-    if DEFAULT_CHAT_FRAME and DEFAULT_CHAT_FRAME.AddMessage then
-        DEFAULT_CHAT_FRAME:AddMessage(msg)
-    end
-end
-
+TalorianTP.Chat = AP.Chat
 function TalorianTP.Print(msg)
-    TalorianTP.Chat(ADDON_PREFIX .. tostring(msg or ""))
+    AP.Print(msg, ADDON_PREFIX)
 end
 local mainUI = nil
 local noticeFrame = nil
@@ -80,25 +46,7 @@ local ICON_DIAMOND = "|TInterface\\TargetingFrame\\UI-RaidTargetingIcon_3:14:14:
 local targetPollTimer = 0
 local targetPollElapsed = 0
 
-local raiseQueue = {}
-local raiseDriver = CreateFrame("Frame")
-raiseDriver:Hide()
-raiseDriver:SetScript("OnUpdate", function(self)
-    self:Hide()
-    for fr in pairs(raiseQueue) do
-        raiseQueue[fr] = nil
-        if fr and fr:IsShown() and type(fr.Raise) == "function" then
-            pcall(fr.Raise, fr)
-        end
-    end
-end)
-
-local function RaiseFrameFront(fr)
-    if not fr then return end
-    if type(fr.Raise) == "function" then pcall(fr.Raise, fr) end
-    raiseQueue[fr] = true
-    raiseDriver:Show()
-end
+local RaiseFrameFront = AP.RaiseFrameFront
 TalorianTP.RaiseFrameFront = RaiseFrameFront
 
 BINDING_HEADER_TALORIAN_HEADER = "TalorianTP"
@@ -112,58 +60,9 @@ BINDING_NAME_TALORIAN_MODE_BUFF = "Режим: Баффер"
 BINDING_NAME_TALORIAN_MODE_BANK = "Режим: Банк"
 
 ---------------------------------------------------------------------------
--- UTF-8 Кириллица и нормализация строк
+-- UTF-8 Кириллица и нормализация строк (через AttuneParser)
 ---------------------------------------------------------------------------
-local function TalorianTP_ULower(s)
-    if not s or s == "" then return "" end
-    local res = {}
-    local len = #s
-    local i = 1
-    while i <= len do
-        local b1 = s:byte(i)
-        if b1 == 0xD0 and i < len then
-            local b2 = s:byte(i + 1)
-            if b2 == 0x81 then -- Ё -> е
-                table.insert(res, "\208\181")
-                i = i + 2
-            elseif b2 >= 0x90 and b2 <= 0x9F then -- А-П -> а-п
-                table.insert(res, string.char(0xD0, b2 + 0x20))
-                i = i + 2
-            elseif b2 >= 0xA0 and b2 <= 0xAF then -- Р-Я -> р-я
-                table.insert(res, string.char(0xD1, b2 - 0x20))
-                i = i + 2
-            else
-                table.insert(res, string.char(b1, b2))
-                i = i + 2
-            end
-        elseif b1 == 0xD1 and i < len then
-            local b2 = s:byte(i + 1)
-            if b2 == 0x91 then -- ё -> е
-                table.insert(res, "\208\181")
-                i = i + 2
-            else
-                table.insert(res, string.char(b1, b2))
-                i = i + 2
-            end
-        elseif b1 >= 65 and b1 <= 90 then -- A-Z -> a-z
-            table.insert(res, string.char(b1 + 32))
-            i = i + 1
-        else
-            table.insert(res, string.char(b1))
-            i = i + 1
-        end
-    end
-    return table.concat(res)
-end
-
-local function TalorianTP_Norm(s)
-    if not s then return "" end
-    s = s:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", ""):gsub("|T.-|t", "")
-    s = TalorianTP_ULower(s)
-    s = s:gsub("[^%a\128-\255%d]", " ")
-    s = s:gsub("%s+", " "):gsub("^%s+", ""):gsub("%s+$", "")
-    return s
-end
+local TalorianTP_Norm = AP.NormWords
 
 ---------------------------------------------------------------------------
 -- База рейдов (23): 100% проверенные иконки MPQ
@@ -337,12 +236,118 @@ local function GetCurrentCapitalList()
     return list
 end
 
+do
+    local ttpZaMem = {}
+    local ttpZaEpoch = -1
+    local ttpZaFn = nil
+
+    local function GetTtpCharKey()
+        local nm = (type(UnitName) == "function") and UnitName("player") or nil
+        local rm = (type(GetRealmName) == "function") and GetRealmName() or nil
+        return (nm or "player") .. "@" .. (rm or "Realm")
+    end
+
+    local function SnapshotZoneResult(za)
+        if not za or not za.totalPool or za.totalPool <= 0 then return nil end
+        local snap = {
+            t = za.totalPool,
+            c = za.completedCount or 0,
+            n = za.newCount or 0,
+            f = za.forgeCount or 0,
+            rn = za.randomSuffixNew or 0,
+            rf = za.randomSuffixForge or 0,
+            rs = za.totalRemainStats or 0,
+            md = za.maxDiffs or 1,
+            sd = za.isSingleDiff and true or false,
+            ma = (za.modeAvailable ~= false),
+            zi = za.zoneId,
+        }
+        if type(za.byDiff) == "table" then
+            snap.bd = {}
+            for d, b in pairs(za.byDiff) do
+                snap.bd[d] = {
+                    newCount = b.newCount or 0,
+                    forgeCount = b.forgeCount or 0,
+                    remainStats = b.remainStats or 0,
+                }
+            end
+        end
+        return snap
+    end
+
+    local function HydrateZoneSnapshot(s)
+        if type(s) ~= "table" then return nil end
+        return {
+            zoneId = s.zi,
+            totalPool = s.t or 0,
+            completedCount = s.c or 0,
+            newCount = s.n or 0,
+            forgeCount = s.f or 0,
+            randomSuffixNew = s.rn or 0,
+            randomSuffixForge = s.rf or 0,
+            totalRemainStats = s.rs or 0,
+            maxDiffs = s.md or 1,
+            isSingleDiff = s.sd and true or false,
+            modeAvailable = (s.ma ~= false),
+            byDiff = s.bd,
+            _fromSnapshot = true,
+        }
+    end
+
+    function TalorianTP.GetZoneAnalysisCached(dest, diffId, ap, reqMap, allowSnapshot)
+        if not (dest and dest.attune) then return nil end
+        if reqMap and reqMap[dest.attune] then return reqMap[dest.attune] end
+        ap = ap or rawget(_G, "AttuneParser")
+        if not (ap and ap.GetZoneAnalysis) then return nil end
+
+        local epoch = (ap._zoneEpoch or 0)
+        if ttpZaEpoch ~= epoch or ttpZaFn ~= ap.GetZoneAnalysis then
+            ttpZaMem = {}
+            ttpZaEpoch = epoch
+            ttpZaFn = ap.GetZoneAnalysis
+        end
+
+        local ck = tostring(dest.attune) .. ":" .. tostring(diffId or 0)
+        local cached = ttpZaMem[ck]
+        if cached then
+            if reqMap then reqMap[dest.attune] = cached end
+            return cached
+        end
+
+        local apReady = (ap.serverAttuneLoaded == true)
+            or (rawget(_G, "CustomAttuneAbsorbedSet") ~= nil)
+            or (type(ap.serverZoneItems) == "table" and next(ap.serverZoneItems) ~= nil)
+        if allowSnapshot and not apReady and TalorianTP_DB and type(TalorianTP_DB.zoneCache) == "table" then
+            local charBucket = TalorianTP_DB.zoneCache[GetTtpCharKey()]
+            local snap = type(charBucket) == "table" and charBucket[ck] or nil
+            if snap then
+                local hyd = HydrateZoneSnapshot(snap)
+                if reqMap then reqMap[dest.attune] = hyd end
+                return hyd
+            end
+        end
+
+        local za = ap:GetZoneAnalysis(dest.attune, { diffId = diffId, isRaid = dest.isRaid, exp = dest.exp, scope = "hero" })
+        if za then
+            ttpZaMem[ck] = za
+            if reqMap then reqMap[dest.attune] = za end
+            if apReady and za.totalPool and za.totalPool > 0 and TalorianTP_DB then
+                TalorianTP_DB.zoneCache = TalorianTP_DB.zoneCache or {}
+                local cKey = GetTtpCharKey()
+                TalorianTP_DB.zoneCache[cKey] = TalorianTP_DB.zoneCache[cKey] or {}
+                TalorianTP_DB.zoneCache[cKey][ck] = SnapshotZoneResult(za)
+            end
+        end
+        return za
+    end
+end
+
 function TalorianTP._IsDestNeeded(dest)
     if not dest or not dest.attune then return true end
     local ap = rawget(_G, "AttuneParser")
     if not ap or not ap.GetZoneAnalysis then return true end
     local curD = dest.isRaid and (TalorianTP_DB and TalorianTP_DB.raidDiff or 1) or (TalorianTP_DB and TalorianTP_DB.dungeonDiff or 1)
-    local za = ap:GetZoneAnalysis(dest.attune, { diffId = curD, isRaid = dest.isRaid, exp = dest.exp, scope = "hero" })
+    local za = TalorianTP.GetZoneAnalysisCached(dest, curD, ap, nil, false)
     if not za then return true end
     if za.modeAvailable == false then return false end
     if not za.totalPool or za.totalPool == 0 then return true end
@@ -391,62 +396,10 @@ end
 
 
 ---------------------------------------------------------------------------
--- Кэш и иконки
+-- Иконки и состояние наведения (данные зон запрашиваются у AttuneParser)
 ---------------------------------------------------------------------------
-local ICON_FALLBACK = "Interface\\Icons\\INV_Misc_QuestionMark"
-
-local function ResolveIcon(iconName)
-    if not iconName or iconName == "" then return ICON_FALLBACK end
-    if iconName:find("\\") then return iconName end
-    return "Interface\\Icons\\" .. iconName
-end
-
----------------------------------------------------------------------------
--- AttuneAtlas интеграция и расчет по сложностям
----------------------------------------------------------------------------
-local zoneSummaryCache = {}
+local ResolveIcon = AP.ResolveIcon
 local hoveredCardBtn = nil
-
-local function RefreshZoneSummaryCache(payloadMsg)
-    if type(payloadMsg) == "string" and payloadMsg ~= "" then
-        local clear, payload = strsplit("\t", payloadMsg, 2)
-        if clear == "1" then
-            zoneSummaryCache = {}
-        end
-        if payload and payload ~= "" then
-            for rec in payload:gmatch("([^;]+)") do
-                local id, rem, tot, name = strsplit(":", rec, 4)
-                local zid = tonumber(id)
-                local ztot = tonumber(tot)
-                local zrem = tonumber(rem)
-                if zid and ztot and zrem then
-                    zoneSummaryCache[zid] = {
-                        id = zid,
-                        name = name or "",
-                        total = ztot,
-                        remain = zrem,
-                        consumed = math.max(0, ztot - zrem),
-                    }
-                end
-            end
-        end
-        return
-    end
-
-    zoneSummaryCache = {}
-    if not rawget(_G, "AttuneAtlasDB") or not AttuneAtlasDB.zones then return end
-    for _, z in ipairs(AttuneAtlasDB.zones) do
-        if z.id and z.total and z.remain then
-            zoneSummaryCache[z.id] = {
-                id = z.id,
-                name = z.name or "",
-                total = z.total,
-                remain = z.remain,
-                consumed = math.max(0, z.total - z.remain),
-            }
-        end
-    end
-end
 
 ---------------------------------------------------------------------------
 -- Отслеживание КД (Raid Locks)
@@ -456,6 +409,7 @@ TalorianTP._lockedByDiff = {}
 
 local function RefreshRaidLocks()
     lockedInstances = {}
+    TalorianTP._lockEpoch = (TalorianTP._lockEpoch or 0) + 1
     local byDiff = {}
     TalorianTP._lockedByDiff = byDiff
     local num = GetNumSavedInstances()
@@ -498,17 +452,7 @@ local function IsInstanceLocked(destName, diffId, isRaid, exp, aliases)
     local dNorm = TalorianTP_Norm(destName)
     local byDiff = TalorianTP._lockedByDiff or {}
     local useDiff = (diffId ~= nil) and not (isRaid and (exp == "Classic" or exp == "TBC"))
-    local function Utf8CharCount(s)
-        local c, i, n = 0, 1, #(s or "")
-        while i <= n do
-            local b = s:byte(i)
-            local cl = (b >= 240 and 4) or (b >= 224 and 3) or (b >= 192 and 2) or 1
-            if i + cl - 1 > n then break end
-            c = c + 1
-            i = i + cl
-        end
-        return c
-    end
+    local Utf8CharCount = AP.Utf8CharCount
     local function MatchesDiff(lockName)
         if not useDiff then return true end
         local dMap = byDiff[lockName]
@@ -1245,45 +1189,8 @@ _G.TalorianTP_UpdateSecureMacro = UpdateSecureBtnMacro
 local MAX_ACCOUNT_MACROS = _G.MAX_ACCOUNT_MACROS or 36
 local MAX_CHARACTER_MACROS = _G.MAX_CHARACTER_MACROS or 18
 
-local function Utf8CharLen(b)
-    if b >= 240 then return 4
-    elseif b >= 224 then return 3
-    elseif b >= 192 then return 2 end
-    return 1
-end
-
-local function Utf8SubBytes(str, maxBytes)
-    if not str or #str <= maxBytes then return str or "" end
-    local res = {}
-    local i, len, used = 1, #str, 0
-    while i <= len do
-        local charLen = Utf8CharLen(str:byte(i))
-        if i + charLen - 1 > len or used + charLen > maxBytes then break end
-        table.insert(res, str:sub(i, i + charLen - 1))
-        used = used + charLen
-        i = i + charLen
-    end
-    return table.concat(res)
-end
-
-local function Utf8CropChars(str, maxChars)
-    str = tostring(str or "")
-    if str == "" then return "" end
-    maxChars = tonumber(maxChars) or 24
-    local total, cutByte = 0, #str
-    local limit = (maxChars > 3) and (maxChars - 2) or maxChars
-    local i, len = 1, #str
-    while i <= len do
-        local charLen = Utf8CharLen(str:byte(i))
-        if i + charLen - 1 > len then break end
-        total = total + 1
-        if total == limit then cutByte = i + charLen - 1 end
-        i = i + charLen
-    end
-    if total <= maxChars then return str end
-    if limit <= 0 then return ".." end
-    return str:sub(1, cutByte) .. ".."
-end
+local Utf8SubBytes = AP.Utf8SubBytes
+local Utf8CropChars = AP.Utf8CropChars
 
 local function ResolveMacroIconIndex(icon)
     if type(icon) == "number" and icon >= 1 then
@@ -1570,7 +1477,7 @@ function TalorianTP_SetTarget(destName)
         mainUI:UpdateHeaderTarget()
     end
     if mainUI and mainUI.RefreshButtons then
-        mainUI:RefreshButtons()
+        mainUI:RefreshButtons(true)
     end
     if TalorianTP._RefreshPrimeHub then TalorianTP._RefreshPrimeHub() end
 
@@ -1871,20 +1778,13 @@ end
 ---------------------------------------------------------------------------
 -- Тултип для карточек
 ---------------------------------------------------------------------------
-local function FormatStatValue(val)
-    val = math.floor(tonumber(val) or 0)
-    if val >= 1000 then
-        local hi = math.floor(val / 1000)
-        local lo = val % 1000
-        return string.format("%d %03d", hi, lo)
-    end
-    return tostring(val)
-end
+local FormatStatValue = AP.FormatStatValue
 
 local ownedState = { cache = {}, dirty = true, lastTs = 0 }
 
 local function InvalidateOwnedZoneCache()
     ownedState.dirty = true
+    TalorianTP._ownedRev = (TalorianTP._ownedRev or 0) + 1
 end
 
 local function GetZoneOwnedReadyItems(zoneId)
@@ -1946,12 +1846,7 @@ local function ShowDestTooltip(btn)
 
     if ap and ap.GetZoneAnalysis and data.attune then
         if ap.RequestZoneSync then ap:RequestZoneSync(data.attune) end
-        za = ap:GetZoneAnalysis(data.attune, {
-            diffId = curDiff,
-            isRaid = data.isRaid,
-            exp = data.exp,
-            scope = "hero",
-        })
+        za = TalorianTP.GetZoneAnalysisCached(data, curDiff, ap, nil, true)
     end
 
     local expCol = "|cff94a3b8" .. (data.exp or "") .. "|r"
@@ -2191,14 +2086,7 @@ end
 ---------------------------------------------------------------------------
 -- Основной интерфейс (Midnight Blue UI)
 ---------------------------------------------------------------------------
-local function RegisterSpecialFrame(name)
-    if not name or name == "" then return end
-    _G.UISpecialFrames = _G.UISpecialFrames or {}
-    for _, v in ipairs(_G.UISpecialFrames) do
-        if v == name then return end
-    end
-    table.insert(_G.UISpecialFrames, name)
-end
+local RegisterSpecialFrame = AP.RegisterSpecialFrame
 
 do
     local UI_BLOCK_DEFS = {
@@ -2332,11 +2220,11 @@ do
     local function SyncExternalBlockState(key, val)
         if key == "auctionTrade" then
             TalorianTP_DB.hideAuctionPanel = not val
-            local ap = rawget(_G, "AttuneParser")
-            if ap and ap._hasStandaloneAuctionUI and ap.SetSetting then
-                ap:SetSetting("showAuctionUI", val)
-            elseif TalorianTP_RefreshAuctionHelper then
-                TalorianTP_RefreshAuctionHelper()
+            if AP.SetSetting then
+                AP:SetSetting("showAuctionUI", val)
+            end
+            if AP.RefreshAuctionHelper then
+                AP:RefreshAuctionHelper()
             end
         elseif key == "minimapBtn" then
             local mm = rawget(_G, "TalorianMinimapButton")
@@ -3230,8 +3118,7 @@ function UI.UpdateRaidDiffCounts(f, ap, selDest, preList, preZaMap)
     if ap and ap.GetZoneAnalysis then
         for _, r in ipairs(list) do
             if r.attune and not zaMap[r.attune] then
-                -- Passing diffId = curDiff guarantees a 100% cache hit against RefreshButtons() while still holding full byDiff[1..maxDiffs]
-                zaMap[r.attune] = ap:GetZoneAnalysis(r.attune, { diffId = curDiff, isRaid = true, exp = r.exp, scope = "hero" })
+                TalorianTP.GetZoneAnalysisCached(r, curDiff, ap, zaMap, true)
             end
         end
     end
@@ -3264,7 +3151,7 @@ function UI.UpdateRaidDiffCounts(f, ap, selDest, preList, preZaMap)
     if not (ap and ap.GetZoneAnalysis) then return end
 
     local selZa = (selDest and selDest.isRaid and selDest.attune)
-        and (zaMap[selDest.attune] or ap:GetZoneAnalysis(selDest.attune, { diffId = curDiff, isRaid = true, exp = selDest.exp, scope = "hero" }))
+        and (zaMap[selDest.attune] or TalorianTP.GetZoneAnalysisCached(selDest, curDiff, ap, zaMap, true))
         or nil
     for _, btn in ipairs(f.raidDiffBtns) do
         local dId = btn.id
@@ -3339,7 +3226,7 @@ function UI.UpdateDungeonDiffCounts(f, ap, selDest, preList, preZaMap)
     if ap and ap.GetZoneAnalysis then
         for _, d in ipairs(list) do
             if d.attune and not zaMap[d.attune] then
-                zaMap[d.attune] = ap:GetZoneAnalysis(d.attune, { diffId = curDiff, isRaid = false, exp = d.exp, scope = "hero" })
+                TalorianTP.GetZoneAnalysisCached(d, curDiff, ap, zaMap, true)
             end
         end
     end
@@ -3371,7 +3258,7 @@ function UI.UpdateDungeonDiffCounts(f, ap, selDest, preList, preZaMap)
     if not (ap and ap.GetZoneAnalysis) then return end
 
     local selInEra = (selDest and not selDest.isRaid and selDest.attune and selDest.exp == dungeonEra)
-    local selZa = selInEra and (zaMap[selDest.attune] or ap:GetZoneAnalysis(selDest.attune, { diffId = curDiff, isRaid = false, exp = selDest.exp, scope = "hero" })) or nil
+    local selZa = selInEra and (zaMap[selDest.attune] or TalorianTP.GetZoneAnalysisCached(selDest, curDiff, ap, zaMap, true)) or nil
     for _, btn in ipairs(f.dungeonDiffBtns) do
         local dId = btn.id
         local topList, totRem = {}, 0
@@ -3924,8 +3811,7 @@ function UI.RenderDestCardProgress(btn, data, curD, showCardProg, ap, zaCache)
         if btn.progBg then btn.progBg:Hide() end
         return
     end
-    local za = ap:GetZoneAnalysis(data.attune, { diffId = curD, isRaid = data.isRaid, exp = data.exp, scope = "hero" })
-    if za then zaCache[data.attune] = za end
+    local za = TalorianTP.GetZoneAnalysisCached(data, curD, ap, zaCache, true)
     if za and za.modeAvailable == false then
         btn.badge:SetText("|cff666666-|r")
         btn.badge:SetTextColor(0.5, 0.5, 0.5, 1)
@@ -4152,13 +4038,36 @@ function UI.AttachLayoutAndRefresh(f)
         self:RefreshButtons()
     end
 
-    function f:RefreshButtons()
+    function f:RefreshButtons(selectionOnly)
         local activeTab = TalorianTP_DB and TalorianTP_DB.activeTab or 1
         if activeTab == 4 or activeTab == 5 then return end
 
         local targetRaid = TalorianTP_DB and TalorianTP_DB.targetRaid or "Цитадель Ледяной Короны"
         local raidDiff = TalorianTP_DB and TalorianTP_DB.raidDiff or 1
         local dungeonDiff = TalorianTP_DB and TalorianTP_DB.dungeonDiff or 1
+        local ap = rawget(_G, "AttuneParser")
+        local showCardProg = TalorianTP:IsBlockEnabled("cardProgress")
+        local eraKey = (activeTab == 1 and (TalorianTP_DB and TalorianTP_DB.raidEra or "All"))
+            or (activeTab == 2 and (TalorianTP_DB and TalorianTP_DB.dungeonEra or "WotLK")) or ""
+        local onlyNeed = (TalorianTP_DB and TalorianTP_DB.onlyNeeded == true) and "1" or "0"
+        local renderSig = string.format("%s:%s:%s:%s:%s:%s:%s:%s",
+            tostring(activeTab), eraKey, tostring(raidDiff), tostring(dungeonDiff),
+            onlyNeed, showCardProg and "1" or "0",
+            tostring(TalorianTP._lockEpoch or 0), tostring((ap and ap._zoneEpoch) or 0))
+
+        if selectionOnly and self._lastRenderSig == renderSig and type(self._lastList) == "table" then
+            for slotIdx = 1, #self.destButtons do
+                local btn = self.destButtons[slotIdx]
+                local data = self._lastList[slotIdx]
+                if data and btn.destData then
+                    PS.PaintCardRow(btn, data.name == targetRaid, btn._cachedLock == true)
+                end
+            end
+            if self.UpdateDiffButtonCounts then
+                self:UpdateDiffButtonCounts(self._lastList, self._lastZaCache)
+            end
+            return
+        end
 
         if self.tabs and self.tabs[3] and self.tabs[3].txt then
             self.tabs[3].txt:SetText("Столицы и VIP (" .. #GetCurrentCapitalList() .. ")")
@@ -4170,8 +4079,6 @@ function UI.AttachLayoutAndRefresh(f)
 
         local inCombat = TalorianTP.IsCombatLocked()
         if inCombat then TalorianTP._pendingLayoutRefresh = true end
-        local ap = rawget(_G, "AttuneParser")
-        local showCardProg = TalorianTP:IsBlockEnabled("cardProgress")
         local zaCache = {}
 
         for slotIdx = 1, #self.destButtons do
@@ -4186,6 +4093,7 @@ function UI.AttachLayoutAndRefresh(f)
                 local curD = data.isRaid and raidDiff or dungeonDiff
                 local isSelected = (data.name == targetRaid)
                 local hasLock = IsInstanceLocked(data.name, curD, data.isRaid, data.exp, data.aliases)
+                btn._cachedLock = hasLock
                 PS.PaintCardRow(btn, isSelected, hasLock)
 
                 UI.RenderDestCardProgress(btn, data, curD, showCardProg, ap, zaCache)
@@ -4216,6 +4124,7 @@ function UI.AttachLayoutAndRefresh(f)
                 if not inCombat then btn:Show() end
             else
                 btn.destData = nil
+                btn._cachedLock = false
                 if not inCombat then btn:Hide() end
             end
         end
@@ -4223,9 +4132,7 @@ function UI.AttachLayoutAndRefresh(f)
         if self.quickRaidBtns then
             for _, qBtn in ipairs(self.quickRaidBtns) do
                 local dest = qBtn.destName and FindDestByName(qBtn.destName) or nil
-                local za = (showCardProg and ap and ap.GetZoneAnalysis and dest and dest.attune) and ap:GetZoneAnalysis(dest.attune, {
-                    diffId = raidDiff, isRaid = true, exp = dest.exp, scope = "hero",
-                }) or nil
+                local za = (showCardProg and dest and dest.attune) and TalorianTP.GetZoneAnalysisCached(dest, raidDiff, ap, zaCache, true) or nil
                 if qBtn.progBg and za and za.totalPool and za.totalPool > 0 and za.modeAvailable ~= false then
                     local qDone = za.completedCount or 0
                     local pct = math.floor((qDone / za.totalPool) * 100 + 0.5)
@@ -4250,6 +4157,9 @@ function UI.AttachLayoutAndRefresh(f)
             if activeTab <= 2 and #currentList == 0 then self._emptyBox:Show() else self._emptyBox:Hide() end
         end
         if self.UpdateDiffButtonCounts then self:UpdateDiffButtonCounts(currentList, zaCache) end
+        self._lastRenderSig = renderSig
+        self._lastList = currentList
+        self._lastZaCache = zaCache
     end
 end
 
@@ -4335,25 +4245,28 @@ function UI.BuildStatusBar(f)
     PS.AttachBtnIcon(atlasBtn, "ii_attune", "Interface\\Icons\\INV_Enchant_EssenceCosmicGreater", 13)
 
     local function toggleAtlas()
-        AttuneAtlas_Toggle()
-        local af = rawget(_G, "AttuneAtlasFrame")
-        if af and af:IsShown() then RaiseFrameFront(af) end
+        if AP.OpenAtlas and AP:OpenAtlas() then return end
+        if rawget(_G, "AttuneAtlas_Toggle") then
+            AttuneAtlas_Toggle()
+            local af = rawget(_G, "AttuneAtlasFrame")
+            if af and af:IsShown() then RaiseFrameFront(af) end
+        else
+            TalorianTP.Print("Серверный Атлас Поглощения недоступен.")
+        end
     end
     atlasBtn:SetScript("OnClick", function(_, mouseBtn)
-        local ap = rawget(_G, "AttuneParser")
         if mouseBtn == "RightButton" then
+            if AP.OpenAtlas and AP:OpenAtlas() then return end
             if rawget(_G, "AttuneAtlas_Toggle") then toggleAtlas()
             elseif TalorianTP_ToggleTopWindow then TalorianTP_ToggleTopWindow()
             else TalorianTP.Print("Серверный Атлас Поглощения недоступен.") end
-        elseif ap and type(ap.OpenUI) == "function" then
-            ap:OpenUI("top")
+        elseif type(AP.OpenUI) == "function" then
+            AP:OpenUI("top")
             RaiseFrameFront(rawget(_G, "AttuneParserFrame"))
-        elseif ap and TalorianTP_ToggleTopWindow then
-            TalorianTP_ToggleTopWindow()
-        elseif rawget(_G, "AttuneAtlas_Toggle") then
-            toggleAtlas()
         elseif TalorianTP_ToggleTopWindow then
             TalorianTP_ToggleTopWindow()
+        else
+            toggleAtlas()
         end
     end)
     atlasBtn:SetScript("OnEnter", function(self)
@@ -4763,21 +4676,27 @@ local function EnsureAttuneParserBridge()
         local function OnParserUpdate()
             InvalidateOwnedZoneCache()
             if ap.After then
-                ap.After(0.12, DoUiRefresh, "ttp_ui_refresh")
+                ap.After(0.15, DoUiRefresh, "ttp_ui_refresh")
             else
                 DoUiRefresh()
+            end
+        end
+        local function OnTopMetaUpdate()
+            if _G.TalorianTopFrame and _G.TalorianTopFrame:IsShown() and TalorianTP_RefreshTopLive then
+                if ap.After then
+                    ap.After(0.12, TalorianTP_RefreshTopLive, "ttp_top_refresh")
+                else
+                    TalorianTP_RefreshTopLive()
+                end
             end
         end
         ap:RegisterCallback("ATTUNE_UPDATED", OnParserUpdate)
         ap:RegisterCallback("ZONE_UPDATED", OnParserUpdate)
         ap:RegisterCallback("FORGE_UPDATED", OnParserUpdate)
-        ap:RegisterCallback("MILESTONES_UPDATED", OnParserUpdate)
         ap:RegisterCallback("ITEM_SOURCES_UPDATED", OnParserUpdate)
-        ap:RegisterCallback("DAILY_GIFT_UPDATED", OnParserUpdate)
-        ap:RegisterCallback("PETLOOT_UPDATED", OnParserUpdate)
-        ap:RegisterCallback("AUTOSWAP_UPDATED", OnParserUpdate)
-        ap:RegisterCallback("PARAGON_UPDATED", OnParserUpdate)
         ap:RegisterCallback("SCAN_COMPLETE", OnParserUpdate)
+        ap:RegisterCallback("MILESTONES_UPDATED", OnTopMetaUpdate)
+        ap:RegisterCallback("DAILY_GIFT_UPDATED", OnTopMetaUpdate)
     end
     if type(ap.RegisterTalorianBridge) == "function" and not ap._talorianBridgeDone then
         ap._talorianBridgeDone = true
@@ -4823,18 +4742,14 @@ local function EnsureAttuneParserBridge()
             TalorianTP_DB._apSettingsMigrated = true
         end
     end
-    if not ap._talorianPrioSynced and ap.After and ap.QueuePriorityZonesSync then
+    if not ap._talorianPrioSynced and ap.After and ap.RequestZoneSync then
         ap._talorianPrioSynced = true
-        ap.After(4.0, function()
-            local ids = {}
+        -- Sync only the active target destination after login sync settles; other zones load lazily on hover/browse
+        ap.After(6.0, function()
             local cur = FindDestByName(TalorianTP_DB and TalorianTP_DB.targetRaid)
-            if cur and cur.attune then table.insert(ids, cur.attune) end
-            for _, r in ipairs(RAID_DESTS) do
-                if r.attune and r.exp == "WotLK" then
-                    table.insert(ids, r.attune)
-                end
+            if cur and cur.attune and not (ap.serverZoneItems and ap.serverZoneItems[cur.attune]) then
+                ap:RequestZoneSync(cur.attune)
             end
-            ap:QueuePriorityZonesSync(ids)
         end, "ttp_prio_zone_sync")
     end
     return true
@@ -4909,7 +4824,6 @@ eventFrame:SetScript("OnEvent", function(self, event, arg1, arg2, arg3, arg4)
 
         CreateMinimapButton()
         noticeFrame = CreateNoticeFrame()
-        pcall(RefreshZoneSummaryCache)
         pcall(RefreshRaidLocks)
         RegisterTalorianPrimeHub(false)
 
@@ -4928,8 +4842,13 @@ eventFrame:SetScript("OnEvent", function(self, event, arg1, arg2, arg3, arg4)
         pcall(EnsureAttuneParserBridge)
         CreateMinimapButton()
         RegisterTalorianPrimeHub(false)
-        RefreshZoneSummaryCache()
-        if type(RequestRaidInfo) == "function" then pcall(RequestRaidInfo) end
+        if not rawget(_G, "AttuneParser") and type(RequestRaidInfo) == "function" then
+            local nowR = Now()
+            if (nowR - (TalorianTP._lastRaidInfoReqAt or 0)) >= 15 then
+                TalorianTP._lastRaidInfoReqAt = nowR
+                pcall(RequestRaidInfo)
+            end
+        end
         RefreshRaidLocks()
         EnsureSecureExecButton()
         RefreshTalorianOverrideBinding()
@@ -5027,8 +4946,13 @@ eventFrame:SetScript("OnEvent", function(self, event, arg1, arg2, arg3, arg4)
         end
     elseif event == "PLAYER_ENTERING_WORLD" or event == "ZONE_CHANGED_NEW_AREA" then
         pcall(EnsureAttuneParserBridge)
-        RefreshZoneSummaryCache()
-        if type(RequestRaidInfo) == "function" then pcall(RequestRaidInfo) end
+        if (event == "ZONE_CHANGED_NEW_AREA" or not rawget(_G, "AttuneParser")) and type(RequestRaidInfo) == "function" then
+            local nowR = Now()
+            if (nowR - (TalorianTP._lastRaidInfoReqAt or 0)) >= 15 then
+                TalorianTP._lastRaidInfoReqAt = nowR
+                pcall(RequestRaidInfo)
+            end
+        end
         RefreshRaidLocks()
         local now = Now()
         TalorianTP._comp.critterCache = nil
@@ -5077,21 +5001,23 @@ eventFrame:SetScript("OnEvent", function(self, event, arg1, arg2, arg3, arg4)
         end
         local ap = rawget(_G, "AttuneParser")
         if ap and ap.Fire then ap:Fire("TALORIAN_BRIDGE_UPDATED") end
-    elseif event == "CHAT_MSG_ADDON" then
-        if not TalorianTP.IsServerAddonMsg(arg3, arg4) then return end
-        if arg1 == "ASMSG_ATC_ZONES" then
-            RefreshZoneSummaryCache(arg2)
-            if mainUI and mainUI:IsVisible() and mainUI.RefreshButtons then
-                mainUI:RefreshButtons()
-            end
-        elseif arg1 == "ASMSG_ATC_ZONE" and NS.ParseServerZoneItems then
-            NS.ParseServerZoneItems(arg2)
-        end
     end
 end)
 
 local periodicSummonTimer = 0
+local onUpdIdleAcc = 0
 eventFrame:SetScript("OnUpdate", function(self, elapsed)
+    local comp = TalorianTP._comp
+    local hasFastWork = isTeleporting or ((TalorianTP._tpConfirmUntil or 0) > 0) or (targetPollTimer > 0)
+        or (comp and ((comp.retReqPendingAt or 0) > 0 or (comp.zoneFollowupSyncAt or 0) > 0))
+    if not hasFastWork then
+        onUpdIdleAcc = onUpdIdleAcc + (elapsed or 0)
+        if onUpdIdleAcc < 0.25 then return end
+        elapsed = onUpdIdleAcc
+        onUpdIdleAcc = 0
+    else
+        onUpdIdleAcc = 0
+    end
     local nowU = Now()
     if isTeleporting or nowU <= (TalorianTP._tpConfirmUntil or 0) then
         if (TalorianTP._tpConfirmUntil or 0) > 0 and nowU > TalorianTP._tpConfirmUntil then
@@ -5110,7 +5036,6 @@ eventFrame:SetScript("OnUpdate", function(self, elapsed)
         end
     end
 
-    local comp = TalorianTP._comp
     if comp then
         local isMnt = (type(IsMounted) == "function" and IsMounted()) and true or false
         if comp.wasMounted and not isMnt then
@@ -5120,12 +5045,19 @@ eventFrame:SetScript("OnUpdate", function(self, elapsed)
         comp.wasMounted = isMnt
         if (comp.zoneFollowupSyncAt or 0) > 0 and nowU >= comp.zoneFollowupSyncAt then
             comp.zoneFollowupSyncAt = 0
-            if TalorianTP.ScheduleRetinueSync then TalorianTP.ScheduleRetinueSync(0.05) end
+            local sc = TalorianTP.serverCtrl
+            local freshRet = sc and sc.ret and sc.ret.loaded and sc.ret.lastRecvAt and (nowU - sc.ret.lastRecvAt) < 4.5
+            if not freshRet and TalorianTP.ScheduleRetinueSync then
+                TalorianTP.ScheduleRetinueSync(0.05)
+            end
         end
         if (comp.retReqPendingAt or 0) > 0 and nowU >= comp.retReqPendingAt then
-            local sinceLast = nowU - (comp.retLastReqAt or 0)
-            if sinceLast < 0.45 then
-                comp.retReqPendingAt = (comp.retLastReqAt or nowU) + 0.46
+            local sc = TalorianTP.serverCtrl
+            local lastRecv = (sc and sc.ret and sc.ret.lastRecvAt) or 0
+            local lastRef = math.max(comp.retLastReqAt or 0, lastRecv)
+            local sinceLast = nowU - lastRef
+            if sinceLast < 2.5 then
+                comp.retReqPendingAt = lastRef + 2.55
             else
                 comp.retReqPendingAt = 0
                 if type(SendAddonMessage) == "function" and type(UnitName) == "function" then
@@ -5168,10 +5100,6 @@ eventFrame:SetScript("OnUpdate", function(self, elapsed)
                 TalorianTP.SummonKladboshaIfNeeded(true)
             end
         end
-    end
-
-    if NS.ProcessBgForgeScanQueue then
-        NS.ProcessBgForgeScanQueue()
     end
 end)
 
@@ -5308,42 +5236,25 @@ SlashCmdList["TALORIANTP"] = function(msg)
         end
         return
     elseif msg == "auc" or msg == "auction" then
-        local ap = rawget(_G, "AttuneParser")
         TalorianTP_DB = TalorianTP_DB or {}
-        if ap and ap._hasStandaloneAuctionUI and ap.SetSetting then
-            local nw = not ap:GetSetting("showAuctionUI")
-            ap:SetSetting("showAuctionUI", nw)
-            if type(TalorianTP.SetBlockEnabled) == "function" then
-                TalorianTP:SetBlockEnabled("auctionTrade", nw, true)
-            end
-            TalorianTP_DB.hideAuctionPanel = not nw
-            TalorianTP.Print("Панель ковки аукциона: " .. (nw and "|cff40ff40включена|r" or "|cffff6060скрыта|r"))
-        else
-            local curOn = (type(TalorianTP.IsBlockEnabled) == "function" and TalorianTP:IsBlockEnabled("auctionTrade")) and (not TalorianTP_DB.hideAuctionPanel)
-            local nw = not curOn
-            TalorianTP_DB.hideAuctionPanel = not nw
-            if type(TalorianTP.SetBlockEnabled) == "function" then
-                TalorianTP:SetBlockEnabled("auctionTrade", nw)
-            elseif TalorianTP_RefreshAuctionHelper then
-                TalorianTP_RefreshAuctionHelper()
-            end
-            TalorianTP.Print("Панель ковки аукциона: " .. (nw and "|cff40ff40включена|r" or "|cffff6060скрыта|r"))
+        local curOn = AP.GetSetting and AP:GetSetting("showAuctionUI") ~= false
+        local nw = not curOn
+        if AP.SetSetting then AP:SetSetting("showAuctionUI", nw) end
+        if type(TalorianTP.SetBlockEnabled) == "function" then
+            TalorianTP:SetBlockEnabled("auctionTrade", nw, true)
         end
+        TalorianTP_DB.hideAuctionPanel = not nw
+        TalorianTP.Print("Панель ковки аукциона: " .. (nw and "|cff40ff40включена|r" or "|cffff6060скрыта|r"))
         return
     elseif msg == "aucreset" then
-        local ap = rawget(_G, "AttuneParser")
         TalorianTP_DB = TalorianTP_DB or {}
         TalorianTP_DB.aucBtnPos = nil
         TalorianTP_DB.hideAuctionPanel = false
         if type(TalorianTP.SetBlockEnabled) == "function" then
             TalorianTP:SetBlockEnabled("auctionTrade", true)
         end
-        if ap and ap._hasStandaloneAuctionUI and ap.ResetAuctionPos then
-            ap:SetSetting("showAuctionUI", true)
-            ap:ResetAuctionPos()
-        elseif TalorianTP_ResetAuctionPos then
-            TalorianTP_ResetAuctionPos()
-        end
+        if AP.SetSetting then AP:SetSetting("showAuctionUI", true) end
+        if AP.ResetAuctionPos then AP:ResetAuctionPos() end
         TalorianTP.Print("Позиция кнопки и панели аукциона сброшена.")
         return
     elseif msg == "view" then
