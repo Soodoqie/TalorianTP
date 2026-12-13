@@ -1,28 +1,29 @@
 <div align="center">
 
-<img src=".github/assets/banner-drain.jpg" alt="TalorianTP — 128 Teleports // Talorian // Server Hub // 3.3.5a" width="100%" />
+<a href="https://github.com/Soodoqie/TalorianTP/releases/latest"><img src=".github/assets/banner-live.svg" alt="TalorianTP — Animated Drain Gothic Banner" width="100%" /></a>
 
 <br/>
 
-[![Latest Release](https://img.shields.io/github/v/release/Soodoqie/TalorianTP?style=for-the-badge&logo=github&logoColor=e4e4e7&color=18181b&labelColor=050505&label=RELEASE)](https://github.com/Soodoqie/TalorianTP/releases/latest)
-[![Downloads](https://img.shields.io/github/downloads/Soodoqie/TalorianTP/total?style=for-the-badge&color=18181b&labelColor=050505&label=DOWNLOADS)](https://github.com/Soodoqie/TalorianTP/releases/latest)
-[![Requires AttuneParser](https://img.shields.io/badge/CORE-ATTUNEPARSER-d4d4d8?style=for-the-badge&labelColor=050505)](https://github.com/Soodoqie/AttuneParser/releases/latest)
-[![CI](https://img.shields.io/github/actions/workflow/status/Soodoqie/TalorianTP/release.yml?style=for-the-badge&logo=githubactions&logoColor=e4e4e7&color=18181b&labelColor=050505&label=BUILD)](https://github.com/Soodoqie/TalorianTP/actions)
-[![Telegram](https://img.shields.io/badge/TG-@sodooqie-18181b?style=for-the-badge&logo=telegram&logoColor=e4e4e7&labelColor=050505)](https://t.me/sodooqie)
-
 <p>
-  <a href="https://github.com/Soodoqie/TalorianTP/releases/latest"><strong>† Скачать ZIP</strong></a>
-  &nbsp;·&nbsp;
-  <a href="#features">Возможности</a>
-  &nbsp;·&nbsp;
-  <a href="#install">Установка и команды</a>
-  &nbsp;·&nbsp;
-  <a href="CHANGELOG.md">Changelog</a>
+  <a href="https://github.com/Soodoqie/TalorianTP/releases/latest"><img src=".github/assets/btn-download.svg" height="42" alt="Скачать ZIP v4.5.1" /></a>
+  <a href="https://github.com/Soodoqie/AttuneParser/releases/latest"><img src=".github/assets/btn-core.svg" height="42" alt="Ядро AttuneParser" /></a>
+  <a href="#features"><img src=".github/assets/btn-features.svg" height="42" alt="Возможности" /></a>
+  <a href="CHANGELOG.md"><img src=".github/assets/btn-changelog.svg" height="42" alt="Changelog" /></a>
+  <a href="https://t.me/sodooqie"><img src=".github/assets/btn-tg.svg" height="42" alt="Telegram @sodooqie" /></a>
 </p>
 
+<p>
+  <a href="https://github.com/Soodoqie/TalorianTP/releases/latest"><img src="https://img.shields.io/github/v/release/Soodoqie/TalorianTP?style=flat-square&color=d4d4d8&labelColor=09090b&label=release" alt="Release" /></a>
+  <a href="https://github.com/Soodoqie/TalorianTP/releases/latest"><img src="https://img.shields.io/github/downloads/Soodoqie/TalorianTP/total?style=flat-square&color=27272a&labelColor=09090b&label=downloads" alt="Downloads" /></a>
+  <a href="https://github.com/Soodoqie/AttuneParser/releases/latest"><img src="https://img.shields.io/badge/requires-AttuneParser-27272a?style=flat-square&labelColor=09090b" alt="Requires AttuneParser" /></a>
+  <a href="https://github.com/Soodoqie/TalorianTP/actions"><img src="https://img.shields.io/github/actions/workflow/status/Soodoqie/TalorianTP/release.yml?style=flat-square&color=27272a&labelColor=09090b&label=ci" alt="CI" /></a>
+</p>
+
+<img src=".github/assets/terminal-live.svg" alt="TalorianTP live bridge terminal" width="100%" />
+
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset=".github/assets/divider-dark.png" />
-  <img src=".github/assets/divider-light.png" alt="" width="520" />
+  <source media="(prefers-color-scheme: dark)" srcset=".github/assets/divider-live-dark.svg" />
+  <img src=".github/assets/divider-live-light.svg" alt="" width="520" />
 </picture>
 
 </div>
@@ -31,8 +32,6 @@
 
 > [!IMPORTANT]
 > **Требуется [`AttuneParser`](https://github.com/Soodoqie/AttuneParser/releases/latest)** (`Dependencies: AttuneParser`) — оба аддона делят единую базу предметов, общую очередь серверных запросов и синхронизированные фильтры.
-
----
 
 <a id="features"></a>
 
@@ -80,8 +79,8 @@
 
 <div align="center">
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset=".github/assets/divider-dark.png" />
-  <img src=".github/assets/divider-light.png" alt="" width="460" />
+  <source media="(prefers-color-scheme: dark)" srcset=".github/assets/divider-live-dark.svg" />
+  <img src=".github/assets/divider-live-light.svg" alt="" width="460" />
 </picture>
 </div>
 
@@ -95,6 +94,8 @@
 
 <details>
 <summary><strong><code>›</code> Список слэш-команд (/ttp)</strong></summary>
+
+<br/>
 
 | Команда | Действие |
 | --- | --- |
@@ -112,8 +113,8 @@
 <br/>
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset=".github/assets/divider-dark.png" />
-  <img src=".github/assets/divider-light.png" alt="" width="380" />
+  <source media="(prefers-color-scheme: dark)" srcset=".github/assets/divider-live-dark.svg" />
+  <img src=".github/assets/divider-live-light.svg" alt="" width="380" />
 </picture>
 
 <br/>
