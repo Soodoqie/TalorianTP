@@ -215,7 +215,10 @@ end
 
 function SC:SendPepeQueued(body)
     local now = GetTime()
-    if #pepeQueue == 0 and (now - pepeLastSend) >= 0.36 then
+    local ap = rawget(_G, "AttuneParser")
+    local lastG = (type(ap) == "table" and tonumber(ap._lastAddonWhispAt)) or 0
+    local holdG = (type(ap) == "table" and tonumber(ap._whisperHoldUntil)) or 0
+    if #pepeQueue == 0 and (now - pepeLastSend) >= 0.36 and now >= holdG and (now - lastG) >= 0.36 then
         return DispatchPepeBody(body)
     end
     if #pepeQueue < 12 then
@@ -256,15 +259,22 @@ queueDriver:SetScript("OnUpdate", function(self)
     local ap = rawget(_G, "AttuneParser")
     local lastG = (type(ap) == "table" and tonumber(ap._lastAddonWhispAt)) or 0
     local holdG = (type(ap) == "table" and tonumber(ap._whisperHoldUntil)) or 0
+    local apBusy = (type(ap) == "table") and (
+        (type(ap.IsValdrisBusy) == "function" and ap.IsValdrisBusy(false, 0))
+        or (ap.aucEngine and ap.aucEngine.state ~= "IDLE")
+        or (ap.serverSync and ap.serverSync.ibSplit and ap.serverSync.ibSplit.running)
+    )
     if #pepeQueue > 0 and (now - pepeLastSend) >= 0.46 then
         if now >= holdG and (now - lastG) >= 0.44 then
             local b = table.remove(pepeQueue, 1)
             DispatchPepeBody(b)
         end
-    elseif buildRunning and #buildQueue > 0 and (now - buildLastSend) >= 0.28 then
-        RunNextBuildStep()
+    elseif buildRunning and #buildQueue > 0 and (now - buildLastSend) >= 0.32 then
+        if now >= holdG and (now - lastG) >= 0.32 then
+            RunNextBuildStep()
+        end
     elseif #stateSyncQueue > 0 and (now - stateSyncLast) >= 0.50 then
-        if now >= holdG and (now - lastG) >= 0.44 then
+        if not apBusy and now >= holdG and (now - lastG) >= 0.44 then
             local job = table.remove(stateSyncQueue, 1)
             stateSyncLast = now
             if type(job) == "function" then pcall(job) end
@@ -290,33 +300,49 @@ function SC:SyncPepeFromGlobal()
     end
 end
 
-function SC:RequestAllStates(force)
+function SC:RequestAllStates(force, opts)
     local now = (type(GetTime) == "function" and GetTime()) or 0
-    if not force and SC._lastReqAllAt and (now - SC._lastReqAllAt) < 2.5 then
+    local isLogin = (type(opts) == "table" and opts.login == true) and not force
+    if not force and not isLogin and SC._lastReqAllAt and (now - SC._lastReqAllAt) < 2.5 then
         SC:SyncPepeFromGlobal()
         return false
     end
-    SC._lastReqAllAt = now
+    if not isLogin then SC._lastReqAllAt = now end
     if TTP._comp then
         TTP._comp.retLastReqAt = now
         TTP._comp.retReqPendingAt = 0
     end
-    local skipRetGet = (not force) and SC.ret.loaded and SC.ret.lastRecvAt and (now - SC.ret.lastRecvAt) < 3.0
-    -- Pace all login queries via queueDriver (0.36s gap) so we never burst whispers
+    SC:SyncPepeFromGlobal()
+    local skipTalGet = (not force) and SC.tal.loaded
+    local skipRetGet = (not force) and SC.ret.loaded
+    local skipPepeReq = (not force) and SC.pepe.loaded and (isLogin or (tonumber(SC.pepe.mask) or 0) > 0 or (tonumber(SC.pepe.cur) or 0) > 0)
+    -- Pace all login queries via queueDriver (0.50s gap) so we never burst whispers
     -- into the server's 250ms anti-flood and drop FrameXML syncs like Paragon/SlotSockets.
-    stateSyncQueue = {
-        function() SendSrv("ACMSG_TALORIAN", "get") end,
-    }
+    -- On passive login, native Custom_Pepe (0s), Custom_CompanionName (0s) and Custom_Talorian (3s)
+    -- already load these states; GoldVault/DungeonLevel/AoELoot load lazily when opening /ttp.
+    stateSyncQueue = {}
+    if not skipTalGet then
+        stateSyncQueue[#stateSyncQueue + 1] = function() SendSrv("ACMSG_TALORIAN", "get") end
+    end
     if not skipRetGet then
         stateSyncQueue[#stateSyncQueue + 1] = function() SendAddonWhisp("ACMSG_PRIMERET", "get") end
     end
-    stateSyncQueue[#stateSyncQueue + 1] = function() SendAddonWhisp("ACMSG_GOLDVAULT", "get") end
-    stateSyncQueue[#stateSyncQueue + 1] = function() SC:SendPepeQueued("req") end
-    stateSyncQueue[#stateSyncQueue + 1] = function() SendAddonWhisp("ACMSG_DUNGEON_LEVEL_INFO_REQUEST", "") end
-    stateSyncQueue[#stateSyncQueue + 1] = function() SendAddonWhisp("ACMSG_AOE_LOOT_TOGGLE", "") end
+    if not isLogin and (force or not SC.gv.loaded) then
+        stateSyncQueue[#stateSyncQueue + 1] = function() SendAddonWhisp("ACMSG_GOLDVAULT", "get") end
+    end
+    if not skipPepeReq then
+        stateSyncQueue[#stateSyncQueue + 1] = function() SC:SendPepeQueued("req") end
+    end
+    if not isLogin and (force or not SC.dung.tierLoaded) then
+        stateSyncQueue[#stateSyncQueue + 1] = function() SendAddonWhisp("ACMSG_DUNGEON_LEVEL_INFO_REQUEST", "") end
+    end
+    if not isLogin and (force or not SC.dung.aoeLoaded) then
+        stateSyncQueue[#stateSyncQueue + 1] = function() SendAddonWhisp("ACMSG_AOE_LOOT_TOGGLE", "") end
+    end
     stateSyncLast = now
-    queueDriver:Show()
-    SC:SyncPepeFromGlobal()
+    if #stateSyncQueue > 0 then
+        queueDriver:Show()
+    end
     return true
 end
 
@@ -1208,7 +1234,13 @@ ev:SetScript("OnEvent", function(_, event, a1, a2, a3, a4)
         if type(GetDungeonDifficulty) == "function" then
             SC.dung.mythic = (GetDungeonDifficulty() == 3)
         end
-        SC:RequestAllStates()
+        if type(AP.After) == "function" then
+            AP.After(5.2, function()
+                SC:RequestAllStates(false, { login = true })
+            end, "ttp_login_sync")
+        else
+            SC:RequestAllStates(false, { login = true })
+        end
         SC:UpdateHUDVisibility()
         SC:RefreshQNCHighlight()
         SC:_RestorePendingMerchantPepe(db)
@@ -1344,6 +1376,7 @@ ev:SetScript("OnEvent", function(_, event, a1, a2, a3, a4)
             if kind == "BAL" then
                 SC.gv.balance = tonumber(val) or 0
                 SC.gv.lastErr = ""
+                SC.gv.loaded = true
             elseif kind == "ERR" then
                 SC.gv.lastErr = tostring(val or "ошибка")
                 SetStatus("Сейф золота (ошибка): " .. SC.gv.lastErr)
@@ -1363,9 +1396,9 @@ ev:SetScript("OnEvent", function(_, event, a1, a2, a3, a4)
             end
         elseif a1 == "ASMSG_DUNGEON_LEVEL_INFO_RESPONSE" then
             local lv = tonumber(msg)
-            if lv then SC.dung.tier = lv; NotifyUI() end
+            if lv then SC.dung.tier = lv; SC.dung.tierLoaded = true; NotifyUI() end
         elseif a1 == "ASMSG_AOE_LOOT_TOGGLE" then
-            if msg == "1" or msg == "0" then SC.dung.aoeLoot = (msg == "1"); NotifyUI() end
+            if msg == "1" or msg == "0" then SC.dung.aoeLoot = (msg == "1"); SC.dung.aoeLoaded = true; NotifyUI() end
         elseif a1 == "ASMSG_MPLUS_EPIC_OFF" then
             SC.dung.mythic = false
             NotifyUI()
@@ -1568,7 +1601,7 @@ function TTP.BuildServerCtrlPanel(parent, mainF)
     MakeBtn(c1, 196, -340, 78, 20, "-1000 зол.", "dark", function() SC:GoldVaultTransfer("wd", 1000 * 10000) end,
         "Снять из сейфа", "Забрать 1 000 золотых из сейфа в сумки.")
 
-    MakeBtn(c1, 8, -362, 266, 18, "Обновить баланс и спутников", "dark", function() SC:RequestAllStates() end,
+    MakeBtn(c1, 8, -362, 266, 18, "Обновить баланс и спутников", "dark", function() SC:RequestAllStates(true) end,
         "Синхронизация с сервером", "Запрашивает у сервера актуальные баффы, баланс сейфа, бонусы Пепе и выбранную сложность.")
 
     -- ==== COLUMN 2: Talisman Presets + Dungeon/Loot + Metrics ====

@@ -485,6 +485,7 @@ do
         if not modeAvailable then return items, za end
 
         local exclHeavy = (ap.GetSetting == nil) or (ap:GetSetting("excludeHeavyQuests") ~= false)
+        local exclGreen = (ap.GetSetting ~= nil) and (ap:GetSetting("excludeGreen") == true)
         local srvItems = (ap.serverZoneItems and ap.serverZoneItems[topId]) or nil
         local poolSet = {}
         local staticList = ap.Data.ZoneItems[topId]
@@ -501,6 +502,7 @@ do
             local rec = ap.ParseItemRecord and ap.ParseItemRecord(eid) or {}
             local usable = (not ap.CanHeroAbsorb) or (ap:CanHeroAbsorb(eid) == true)
             local skipHeavy = exclHeavy and ap.IsOnlyHeavyQuest and ap.IsOnlyHeavyQuest(eid)
+            local skipGreen = exclGreen and ap.IsItemGreenQuality and ap.IsItemGreenQuality(eid, rec)
             local dMask = 1
             if not isSingleDiff then
                 dMask = (srv and srv.modeMask and srv.modeMask > 0) and srv.modeMask or (rec.diffMask or 0)
@@ -514,7 +516,7 @@ do
                 end
             end
 
-            if usable and not skipHeavy and MatchesZoneDiff(dMask, effDiff, maxDiffs, isSingleDiff) then
+            if usable and not skipHeavy and not skipGreen and MatchesZoneDiff(dMask, effDiff, maxDiffs, isSingleDiff) then
                 local st = ap.GetItemServerStatus and ap:GetItemServerStatus(eid, sfx) or {}
                 local doneTier = st.doneTier or -1
                 local curPct = st.curPct or 0
@@ -822,6 +824,7 @@ do
         local qNorm = (expState.query ~= "") and TalorianTP_Norm(expState.query) or nil
         local zEpoch = (ap and ap._zoneEpoch) or 0
         local lEpoch = (TalorianTP and TalorianTP._lockEpoch) or 0
+        local exclGreen = (ap and ap.GetSetting and ap:GetSetting("excludeGreen") == true) and true or false
         local filterSig = table.concat({
             expState.kind or "all",
             expState.era or "all",
@@ -829,6 +832,7 @@ do
             expState.query or "",
             tostring(zEpoch),
             tostring(lEpoch),
+            exclGreen and "1" or "0",
         }, "|")
 
         local list, totDone, totPool, totNew, totForge, totStats
@@ -917,6 +921,9 @@ do
             end
         end
         for _, b in ipairs(f.statusBtns) do PS.PaintBtn(b, (b.id == expState.status) and "gold" or "dark") end
+        if f.noGreenBtn then
+            PS.PaintBtn(f.noGreenBtn, exclGreen and "green" or "dark")
+        end
 
         if totPool > 0 then
             local allPct = math.floor((totDone / totPool) * 100 + 0.5)
@@ -1076,10 +1083,37 @@ do
         end)
         f.statusBtns = statusBtns
 
+        local noGreenBtn = CreateFrame("Button", nil, f)
+        noGreenBtn:SetSize(78, 21)
+        noGreenBtn:SetPoint("TOPLEFT", stEndX + 4, -77)
+        PS.StylePill(noGreenBtn, "dark")
+        local ngTxt = PS.MakeText(noGreenBtn, "R", 11.5)
+        ngTxt:SetPoint("CENTER", 0, 0)
+        ngTxt:SetText("Без зелени")
+        noGreenBtn.txt = ngTxt
+        noGreenBtn.label = ngTxt
+        noGreenBtn:SetScript("OnClick", function()
+            local ap = rawget(_G, "AttuneParser")
+            if ap and ap.SetSetting then
+                ap:SetSetting("excludeGreen", not (ap:GetSetting("excludeGreen") == true))
+            end
+            ResetExplorerScrolls()
+            RefreshExplorerAll(false, true)
+        end)
+        noGreenBtn:SetScript("OnEnter", function(self)
+            GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
+            GameTooltip:SetText("|cffffd200Фильтр зелени (Необычные)|r")
+            GameTooltip:AddLine("Скрывает зеленые предметы необычного качества из списка добычи и счетчиков инстов (например, мировую зелень с треша в рейдах).", 0.9, 0.9, 0.9, true)
+            GameTooltip:Show()
+        end)
+        noGreenBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
+        f.noGreenBtn = noGreenBtn
+        local searchStartX = stEndX + 4 + 78 + 4
+
         -- Поле поиска
         local searchEdit = CreateFrame("EditBox", "TalorianExplorerSearchBox", f)
-        searchEdit:SetSize(792 - (stEndX + 4), 21)
-        searchEdit:SetPoint("TOPLEFT", stEndX + 4, -77)
+        searchEdit:SetSize(792 - searchStartX, 21)
+        searchEdit:SetPoint("TOPLEFT", searchStartX, -77)
         PS.StyleInput(searchEdit)
         PS.WireEditBox(searchEdit)
         PS.ApplyFont(searchEdit, "R", 12)

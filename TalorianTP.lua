@@ -1,5 +1,5 @@
 --[[
-    TalorianTP v4.5.0 (WoW Prime)
+    TalorianTP v4.5.1 (WoW Prime)
     Автоматический телепорт и помощник спутника Талориана.
     Полная поддержка кириллицы UTF-8, навигации по госсип-меню WoW Prime,
     модульной настройки блоков UI и глубокой интеграции с AttuneParser.
@@ -26,7 +26,7 @@ TalorianTP.ClampTwoDiffMask = AP.ClampTwoDiffMask
 TalorianTP.IsServerAddonMsg = AP.IsServerAddonMsg
 TalorianTP_DB = TalorianTP_DB or {}
 
-local TALORIAN_VERSION = "4.5.0"
+local TALORIAN_VERSION = "4.5.1"
 TalorianTP.VERSION = TALORIAN_VERSION
 TalorianTP.GITHUB_URL = "https://github.com/Soodoqie/TalorianTP/releases/latest"
 TalorianTP.RELEASES_URL = TalorianTP.GITHUB_URL
@@ -307,7 +307,8 @@ do
             ttpZaFn = ap.GetZoneAnalysis
         end
 
-        local ck = tostring(dest.attune) .. ":" .. tostring(diffId or 0)
+        local exclGreen = (ap.GetSetting ~= nil) and (ap:GetSetting("excludeGreen") == true)
+        local ck = tostring(dest.attune) .. ":" .. tostring(diffId or 0) .. (exclGreen and ":ng" or "")
         local cached = ttpZaMem[ck]
         if cached then
             if reqMap then reqMap[dest.attune] = cached end
@@ -4287,6 +4288,11 @@ local function InitTalorianUI()
     f:SetSize(MAIN_W, 578)
     f:SetScript("OnShow", function(self)
         SummonTalorianIfNeeded(true)
+        local sc = TalorianTP.serverCtrl
+        if sc and type(sc.RequestAllStates) == "function"
+           and ((not sc.gv or not sc.gv.loaded) or (not sc.dung or not sc.dung.tierLoaded)) then
+            sc:RequestAllStates(false)
+        end
         if self._skipNextShowRefresh then
             self._skipNextShowRefresh = false
             return
@@ -4697,6 +4703,11 @@ local function EnsureAttuneParserBridge()
         ap:RegisterCallback("SCAN_COMPLETE", OnParserUpdate)
         ap:RegisterCallback("MILESTONES_UPDATED", OnTopMetaUpdate)
         ap:RegisterCallback("DAILY_GIFT_UPDATED", OnTopMetaUpdate)
+        ap:RegisterCallback("SETTINGS_UPDATED", function(_, key)
+            if key == "excludeGreen" or key == "excludeHeavyQuests" then
+                OnParserUpdate()
+            end
+        end)
     end
     if type(ap.RegisterTalorianBridge) == "function" and not ap._talorianBridgeDone then
         ap._talorianBridgeDone = true
@@ -4959,8 +4970,14 @@ eventFrame:SetScript("OnEvent", function(self, event, arg1, arg2, arg3, arg4)
         TalorianTP._comp.zoneGraceUntil = now + 2.8
         TalorianTP._comp.errorBackoffUntil = 0
         TalorianTP._comp.errorStreak = 0
-        TalorianTP._comp.zoneFollowupSyncAt = now + 2.25
-        TalorianTP.ScheduleRetinueSync(0.65)
+        local isInitialPew = (event == "PLAYER_ENTERING_WORLD" and not TalorianTP._didInitialPew)
+        if event == "PLAYER_ENTERING_WORLD" then
+            TalorianTP._didInitialPew = true
+        end
+        if not isInitialPew then
+            TalorianTP._comp.zoneFollowupSyncAt = now + 2.25
+            TalorianTP.ScheduleRetinueSync(0.65)
+        end
         if TalorianTP_DB and TalorianTP_DB.enabled then
             local _, foundPet = IsTalorianSummoned()
             if foundPet then
@@ -5056,14 +5073,32 @@ eventFrame:SetScript("OnUpdate", function(self, elapsed)
             local lastRecv = (sc and sc.ret and sc.ret.lastRecvAt) or 0
             local lastRef = math.max(comp.retLastReqAt or 0, lastRecv)
             local sinceLast = nowU - lastRef
+            local ap = rawget(_G, "AttuneParser")
+            local lastWhisp = (type(ap) == "table" and tonumber(ap._lastAddonWhispAt)) or 0
+            local holdUntil = (type(ap) == "table" and tonumber(ap._whisperHoldUntil)) or 0
+            local apBusy = (type(ap) == "table") and (
+                (type(ap.IsValdrisBusy) == "function" and ap.IsValdrisBusy(false, 0))
+                or (ap.aucEngine and ap.aucEngine.state ~= "IDLE")
+                or (ap.serverSync and ap.serverSync.ibSplit and ap.serverSync.ibSplit.running)
+            )
             if sinceLast < 2.5 then
                 comp.retReqPendingAt = lastRef + 2.55
+            elseif apBusy then
+                comp.retReqPendingAt = nowU + 0.50
+            elseif nowU < holdUntil then
+                comp.retReqPendingAt = holdUntil + 0.06
+            elseif (nowU - lastWhisp) < 0.36 then
+                comp.retReqPendingAt = lastWhisp + 0.38
             else
                 comp.retReqPendingAt = 0
-                if type(SendAddonMessage) == "function" and type(UnitName) == "function" then
+                if type(ap) == "table" and type(ap.SendServerWhisp) == "function" then
+                    comp.retLastReqAt = nowU
+                    ap.SendServerWhisp("ACMSG_PRIMERET", "get")
+                elseif type(SendAddonMessage) == "function" and type(UnitName) == "function" then
                     local me = UnitName("player")
                     if me and me ~= "" then
                         comp.retLastReqAt = nowU
+                        if type(ap) == "table" then ap._lastAddonWhispAt = nowU end
                         pcall(SendAddonMessage, "ACMSG_PRIMERET", "get", "WHISPER", me)
                     end
                 end

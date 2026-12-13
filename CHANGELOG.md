@@ -1,5 +1,14 @@
 # История изменений TalorianTP
 
+## [v4.5.1] - 2026-12-13
+
+- **Оптимизация `/reload` и устранение лишних запросов на входе (`TalorianTP_ServerHub.lua`, `TalorianTP.lua`):**
+  - Стартовая синхронизация `SC:RequestAllStates(false, { login = true })` отложена на `5.2с` и переведена в пассивный режим: не дублирует уже загруженные нативным клиентом `TALORIAN` / `PRIMERET` / `PEPE`, а `ACMSG_GOLDVAULT`, `ACMSG_DUNGEON_LEVEL_INFO_REQUEST` и `ACMSG_AOE_LOOT_TOGGLE` догружаются лениво при открытии `/ttp` (кнопка «Обновить» вызывает принудительный `RequestAllStates(true)`).
+  - Первый `PLAYER_ENTERING_WORLD` после логина/релога больше не шлёт дублирующий `ACMSG_PRIMERET get` на `0.65с` (синхронизация на переходах между зонами `ZONE_CHANGED_NEW_AREA` полностью сохранена).
+  - В `apBusy` (`queueDriver` и очередь спутников) добавлена проверка `ibSplit.running` для исключения коллизий с расщеплением стеков в Банке вещей.
+- **Фильтр «Без зелени» в окне «Вещи по рейдам и подземельям» (`TalorianTP_Analysis.lua`):**
+  - Добавлена кнопка-фильтр «Без зелени», синхронизированная с общей настройкой `AttuneParser` (`excludeGreen`), для скрытия зелёных предметов необычного качества из списка добычи и счётчиков инстов.
+
 ## [v4.5.0] - 2026-12-13
 
 - **Интеграция с `AttuneParser` как единым источником данных (`TalorianTP.toc`, `TalorianTP.lua`, `TalorianTP_Analysis.lua`, `TalorianTP_Skin.lua`):**
