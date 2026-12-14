@@ -1,5 +1,5 @@
 --[[
-    TalorianTP v4.5.1 (WoW Prime)
+    TalorianTP v4.5.2 (WoW Prime)
     Автоматический телепорт и помощник спутника Талориана.
     Полная поддержка кириллицы UTF-8, навигации по госсип-меню WoW Prime,
     модульной настройки блоков UI и глубокой интеграции с AttuneParser.
@@ -26,8 +26,9 @@ TalorianTP.ClampTwoDiffMask = AP.ClampTwoDiffMask
 TalorianTP.IsServerAddonMsg = AP.IsServerAddonMsg
 TalorianTP_DB = TalorianTP_DB or {}
 
-local TALORIAN_VERSION = "4.5.1"
+local TALORIAN_VERSION = "4.5.2"
 TalorianTP.VERSION = TALORIAN_VERSION
+TalorianTP.VERSION_SIG = "eE0zcRNHYFRRiGdO2pR6LcQ9PHHwdJxvNoiJ2kLbvVyHU6oA_Sp1xxcLktNyET4OCUmh0RwEb4gN6WGIebzsCIgYdNe6zaUdBIyaIjL1H37nynTHe9lByPTeNuvQHOkNhppUKWEA59inXGwXxP92nSgaKRvq5-wNsA3bO9pNaOQ"
 TalorianTP.GITHUB_URL = "https://github.com/Soodoqie/TalorianTP/releases/latest"
 TalorianTP.RELEASES_URL = TalorianTP.GITHUB_URL
 TalorianTP.TELEGRAM_URL = "https://t.me/sodooqie"

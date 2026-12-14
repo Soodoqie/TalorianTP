@@ -1894,10 +1894,19 @@ do
                     TalorianTP:CheckForUpdates(true)
                 end
                 local rem = (type(TalorianTP.GetAvailableUpdateVersion) == "function") and TalorianTP:GetAvailableUpdateVersion() or nil
+                local st = (type(TalorianTP.GetVersionSecurityStats) == "function") and TalorianTP:GetVersionSecurityStats() or nil
+                local sigTag = ""
+                if st then
+                    sigTag = st.authentic and " |cff4ade80[RSA OK]|r" or (" |cffff6b6b[подпись не валидна: " .. tostring(st.authReason or "err") .. " - рассылка отключена]|r")
+                    if (st.blockedCount or 0) > 0 then
+                        sigTag = sigTag .. " |cff94a3b8(заблок. спам: " .. tostring(st.blockedCount) .. ")|r"
+                    end
+                end
                 TTP.Chat(string.format(
-                    "|cff38bdf8[Talorian]|r Версия: |cffffffffv%s|r%s | Последний релиз: |cff38bdf8%s|r | По багам (TG): |cff38bdf8%s|r",
+                    "|cff38bdf8[Talorian]|r Версия: |cffffffffv%s|r%s%s | Последний релиз: |cff38bdf8%s|r | По багам (TG): |cff38bdf8%s|r",
                     tostring(TalorianTP.VERSION),
                     rem and (" (|cff40ff40доступна v" .. tostring(rem) .. "|r)") or " (актуально)",
+                    sigTag,
                     tostring(TalorianTP.RELEASES_URL or TalorianTP.GITHUB_URL or "https://github.com/Soodoqie/TalorianTP/releases/latest"),
                     tostring(TalorianTP.TELEGRAM_URL or "https://t.me/sodooqie")
                 ))
@@ -1921,6 +1930,7 @@ end
 if AP.CreateVersionChecker then
     AP:CreateVersionChecker({
         addon = TTP,
+        addonName = "TalorianTP",
         prefix = "TTP_VER",
         title = "TalorianTP",
         framePrefix = "Talorian",
