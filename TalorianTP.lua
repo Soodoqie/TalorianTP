@@ -1,5 +1,5 @@
 --[[
-    TalorianTP v4.5.2 (WoW Prime)
+    TalorianTP v4.5.3 (WoW Prime)
     Автоматический телепорт и помощник спутника Талориана.
     Полная поддержка кириллицы UTF-8, навигации по госсип-меню WoW Prime,
     модульной настройки блоков UI и глубокой интеграции с AttuneParser.
@@ -26,9 +26,9 @@ TalorianTP.ClampTwoDiffMask = AP.ClampTwoDiffMask
 TalorianTP.IsServerAddonMsg = AP.IsServerAddonMsg
 TalorianTP_DB = TalorianTP_DB or {}
 
-local TALORIAN_VERSION = "4.5.2"
+local TALORIAN_VERSION = "4.5.3"
 TalorianTP.VERSION = TALORIAN_VERSION
-TalorianTP.VERSION_SIG = "eE0zcRNHYFRRiGdO2pR6LcQ9PHHwdJxvNoiJ2kLbvVyHU6oA_Sp1xxcLktNyET4OCUmh0RwEb4gN6WGIebzsCIgYdNe6zaUdBIyaIjL1H37nynTHe9lByPTeNuvQHOkNhppUKWEA59inXGwXxP92nSgaKRvq5-wNsA3bO9pNaOQ"
+TalorianTP.VERSION_SIG = "Q6ea75aZtDQD7VYbmN7hD8fSIw8tYZanCjuO53Z6c885CP2coVEgtoJPUoe8qSpvr9vBCQe795l6dsOV2wT50_t_Iz8EQa5Z1Vgk53lLsqJwqcOmdq1beSaXgdqmtfV7nwCfRa3IwHqCcjNw5Rvhy-Jaops8g53PgmnCWBDYmcs"
 TalorianTP.GITHUB_URL = "https://github.com/Soodoqie/TalorianTP/releases/latest"
 TalorianTP.RELEASES_URL = TalorianTP.GITHUB_URL
 TalorianTP.TELEGRAM_URL = "https://t.me/sodooqie"
@@ -510,12 +510,13 @@ local function BuildActionNoticeText()
     local k = TalorianTP_DB and TalorianTP_DB.interactKey or "ъ"
     local targetName = TalorianTP_DB and TalorianTP_DB.targetRaid or "Цитадель Ледяной Короны"
     local mode = TalorianTP_DB and TalorianTP_DB.mode or "teleport"
+    local markIcon = (TalorianTP_DB and TalorianTP_DB.autoMarkDiamond == false) and "" or (" " .. ICON_DIAMOND)
     if mode == "teleport" and targetName ~= "" then
-        return "Выбрано: |cffffd200" .. targetName .. "|r! Нажмите ПКМ на Талориана " .. ICON_DIAMOND .. " или клавишу бинда [|cffffffff" .. k .. "|r]"
+        return "Выбрано: |cffffd200" .. targetName .. "|r! Нажмите ПКМ на Талориана" .. markIcon .. " или клавишу бинда [|cffffffff" .. k .. "|r]"
     else
         local names = { buffer = "Баффер", bank = "Банк", shop = "Магазин", auction = "Аукцион" }
         local mName = names[mode] or "Талориан"
-        return "Режим: |cffffd200" .. mName .. "|r! Нажмите ПКМ на Талориана " .. ICON_DIAMOND .. " или клавишу бинда [|cffffffff" .. k .. "|r]"
+        return "Режим: |cffffd200" .. mName .. "|r! Нажмите ПКМ на Талориана" .. markIcon .. " или клавишу бинда [|cffffffff" .. k .. "|r]"
     end
 end
 
@@ -938,6 +939,119 @@ local function CheckAndMarkTalorian(allowNotice, onlyUnit)
         return true
     end
     return markedAny
+end
+
+local function ClearTalorianRaidMark()
+    if not CanSetRaidMarks() then return false end
+    if type(GetRaidTargetIndex) ~= "function" or type(SetRaidTarget) ~= "function" then return false end
+    local cleared = false
+    for _, u in ipairs(TalorianTP._markUnits or {}) do
+        if IsUnitPlayersTalorian(u) and GetRaidTargetIndex(u) == 3 then
+            SetRaidTarget(u, 0)
+            cleared = true
+        end
+    end
+    return cleared
+end
+
+function TalorianTP:SetAutoMarkDiamond(on, silent)
+    TalorianTP_DB = TalorianTP_DB or {}
+    local v = (on ~= false)
+    TalorianTP_DB.autoMarkDiamond = v
+    if v then
+        CheckAndMarkTalorian(false)
+    else
+        ClearTalorianRaidMark()
+    end
+    if mainUI and mainUI.UpdateSettingsUI then
+        mainUI:UpdateSettingsUI()
+    end
+    if not silent then
+        TalorianTP.Print("Метка ромба над Талорианом: " .. (v and "|cff40ff40включена|r" or "|cffff8080выключена|r"))
+    end
+    return v
+end
+
+function TalorianTP:SetBufferAutoCast(on, silent)
+    TalorianTP_DB = TalorianTP_DB or {}
+    local v = (on ~= false)
+    TalorianTP_DB.bufferAutoCast = v
+    if mainUI and mainUI.UpdateSettingsUI then
+        mainUI:UpdateSettingsUI()
+    end
+    if mainUI and mainUI.UpdateModeAutoBuffBtn then
+        mainUI:UpdateModeAutoBuffBtn()
+    end
+    if not silent then
+        TalorianTP.Print("Автобафф в режиме «Баффер»: " .. (v and "|cff40ff40включен|r" or "|cffff8080выключен (открывать меню выбора)|r"))
+    end
+    return v
+end
+
+local function SendTalBuffPacket()
+    local sc = TalorianTP.serverCtrl
+    if sc and type(sc.CastTalBuffNow) == "function" then
+        sc:CastTalBuffNow()
+        return true
+    end
+    if AP and type(AP.SendPrimeMessage) == "function" then
+        return AP.SendPrimeMessage("ACMSG_TALORIAN", "buff")
+    end
+    if type(SendServerMessage) == "function" then
+        return pcall(SendServerMessage, "ACMSG_TALORIAN", "buff")
+    end
+    if type(SendAddonMessage) == "function" and type(UnitName) == "function" then
+        local me = UnitName("player")
+        if me and me ~= "" then
+            return pcall(SendAddonMessage, "ACMSG_TALORIAN", "buff", "WHISPER", me)
+        end
+    end
+    return false
+end
+
+function TalorianTP:TriggerBufferAutoCast(reason, skipSummon)
+    if not (TalorianTP_DB and TalorianTP_DB.enabled) then return false, "disabled" end
+    if TalorianTP.IsCombatLocked() then
+        if reason ~= "gossip" then
+            TalorianTP.Print("|cffff8040Нельзя запросить бафф Талориана в бою.|r")
+        end
+        return false, "combat"
+    end
+    local sc = TalorianTP.serverCtrl
+    if sc and sc.tal and sc.tal.loaded and (sc.tal.mask or 0) == 0 then
+        if reason ~= "gossip" then
+            TalorianTP.Print("|cffffd200У Талориана еще не выбраны баффы|r - отметьте их во вкладке «Спутники» или через Shift+клик по «Баффер».")
+        end
+        return false, "empty_mask"
+    end
+    local now = Now()
+    if (now - (TalorianTP._lastBufferAutoCastAt or 0)) < 1.2 then
+        return true, "throttled"
+    end
+    TalorianTP._lastBufferAutoCastAt = now
+
+    local isSumm = IsTalorianSummoned()
+    if isSumm or reason == "gossip" or skipSummon then
+        SendTalBuffPacket()
+        if reason ~= "gossip" then
+            ShowTalorianNotice("Талориан: |cff40ff40накладываю выбранные баффы!|r")
+        end
+        return true, "cast"
+    end
+
+    -- Talorian is not summoned yet: summon now and send ACMSG_TALORIAN "buff" once he appears
+    SummonTalorianIfNeeded(false)
+    ShowTalorianNotice("Призываю Талориана и |cff40ff40накладываю выбранные баффы...|r")
+    if AP and type(AP.After) == "function" then
+        AP.After(1.8, function()
+            if TalorianTP_DB and TalorianTP_DB.enabled and not TalorianTP.IsCombatLocked() then
+                SendTalBuffPacket()
+            end
+        end, "ttp_buf_autocast")
+    else
+        SendTalBuffPacket()
+    end
+    return true, "summon_cast"
 end
 
 local function SummonTalorianIfNeeded(isAuto)
@@ -1509,6 +1623,18 @@ function TalorianTP_SetMode(modeId)
         return
     end
 
+    local shiftHeld = (type(IsShiftKeyDown) == "function" and IsShiftKeyDown()) and true or false
+    if modeId == "buffer" and TalorianTP_DB.bufferAutoCast ~= false and not shiftHeld then
+        local ok, why = TalorianTP:TriggerBufferAutoCast("mode")
+        if ok then
+            CheckAndMarkTalorian(false)
+            return
+        elseif why == "empty_mask" then
+            NotifyAndStartTargetPoll()
+            return
+        end
+    end
+
     NotifyAndStartTargetPoll()
 end
 
@@ -1651,6 +1777,18 @@ local function ProcessGossip()
     local mode = TalorianTP_DB.mode or "teleport"
 
     if mode == "buffer" then
+        local shiftHeld = (type(IsShiftKeyDown) == "function" and IsShiftKeyDown()) and true or false
+        if TalorianTP_DB.bufferAutoCast ~= false and not shiftHeld then
+            local ok, why = TalorianTP:TriggerBufferAutoCast("gossip")
+            if ok then
+                if type(CloseGossip) == "function" then
+                    pcall(CloseGossip)
+                end
+                return
+            elseif why == "empty_mask" then
+                TalorianTP.Print("|cffffd200У Талориана еще не выбраны баффы|r - открываю меню выбора.")
+            end
+        end
         for i = 1, count, 2 do
             local text = select(i, GetGossipOptions())
             local n = TalorianTP_Norm(text)
@@ -2464,14 +2602,35 @@ do
         for idx, item in ipairs(mainKeys) do
             local col = (idx - 1) % 2
             local row = math.floor((idx - 1) / 2)
-            addBlockCheck(blkCard, 10 + col * 206, -34 - row * 24, 200, 22, item)
+            addBlockCheck(blkCard, 10 + col * 206, -32 - row * 23, 200, 22, item)
         end
 
+        AddDiv(blkCard, -129, 10, false)
+
+        local behTitle = PS.MakeText(blkCard, "H", 12.5, "GameFontNormal")
+        behTitle:SetPoint("TOPLEFT", 10, -135)
+        behTitle:SetText("|cffffd200Поведение Талориана|r")
+
+        checkRows[#checkRows + 1] = MakeUiCheck(
+            blkCard, 10, -154, 200, 22, "Метка ромба над Талорианом",
+            function() return not TalorianTP_DB or TalorianTP_DB.autoMarkDiamond ~= false end,
+            function(nv) TalorianTP:SetAutoMarkDiamond(nv, true) end,
+            "Метка ромба над Талорианом",
+            "Автоматически ставит фиолетовый ромб над вашим Талорианом.\nПри отключении сразу снимает метку ромба с Талориана (также команда /ttp mark)."
+        )
+        checkRows[#checkRows + 1] = MakeUiCheck(
+            blkCard, 216, -154, 200, 22, "Автобафф в режиме «Баффер»",
+            function() return not TalorianTP_DB or TalorianTP_DB.bufferAutoCast ~= false end,
+            function(nv) TalorianTP:SetBufferAutoCast(nv, true) end,
+            "Автобафф в режиме «Баффер»",
+            "При выборе режима «Баффер» (или макросе T_Баффер) сразу накладывает уже выбранные баффы без открытия окна поштучного выбора.\nЗажмите Shift+ЛКМ по «Баффер», чтобы принудительно открыть меню выбора."
+        )
+
         local tipFoot = PS.MakeText(blkCard, "R", 11, "GameFontDisableSmall")
-        tipFoot:SetPoint("BOTTOMLEFT", 10, 8)
-        tipFoot:SetPoint("BOTTOMRIGHT", -10, 8)
+        tipFoot:SetPoint("BOTTOMLEFT", 10, 6)
+        tipFoot:SetPoint("BOTTOMRIGHT", -10, 6)
         tipFoot:SetJustifyH("LEFT")
-        tipFoot:SetText("|cff8896a8Совет: команда /ttp blocks в любой момент откроет мастер с подробным описанием каждого блока.|r")
+        tipFoot:SetText("|cff8896a8Совет: /ttp blocks - мастер блоков, /ttp mark - метка ромба, /ttp buff - баффнуть сейчас.|r")
 
         -- Right Top Card: Server Tab Sub-blocks
         local srvCard = CreateFrame("Frame", nil, sp)
@@ -3048,7 +3207,7 @@ function UI.BuildModeBar(f)
 
     local modes = {
         { id = "teleport", label = "Телепорт", prime = "hi_qnav_s",   icon = "Interface\\Icons\\Spell_Arcane_TeleportMoonglade", tip = "При открытии диалога Талориана сразу выбирает выбранный рейд, подземелье или столицу." },
-        { id = "buffer",   label = "Баффер",   prime = "ii_perks",    icon = "Interface\\Icons\\Spell_Holy_GreaterBlessingofKings", tip = "Переключает Талориана на меню баффов помощника." },
+        { id = "buffer",   label = "Баффер",   prime = "ii_perks",    icon = "Interface\\Icons\\Spell_Holy_GreaterBlessingofKings", tip = "ЛКМ: сразу накладывает выбранные баффы (если включен автобафф в Настройках).\nShift+ЛКМ: открыть классическое меню выбора баффов." },
         { id = "bank",     label = "Банк",     prime = "hi_bvault_s", icon = "Interface\\Icons\\INV_Box_02", tip = "Открывает ваш личный банк через диалог со спутником." },
         { id = "shop",     label = "Магазин",  prime = "hi_store_s",  icon = "Interface\\GossipFrame\\VendorGossipIcon", tip = "Открывает торговца и починку экипировки у Талориана." },
         { id = "auction",  label = "Аукцион",  prime = "ii_vip",      icon = "Interface\\Icons\\INV_Misc_Coin_02", tip = "Открывает окно аукциона через спутника в любом месте." },
@@ -3104,8 +3263,65 @@ function UI.BuildModeBar(f)
         modeX = modeX + 113
     end
 
+    -- Quick 1-click Auto-Buff button on the right side of ModeBar (casts selected buffs without leaving current mode)
+    local abBtn = CreateFrame("Button", "TalorianQuickAutoBuffBtn", modeBar)
+    abBtn:SetSize(134, 22)
+    abBtn:SetPoint("RIGHT", modeBar, "RIGHT", 0, 0)
+    PS.StyleBtn(abBtn, "green")
+    abBtn:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+    local abTex = PS.PrimeTex("ii_perks", "Interface\\Icons\\Spell_Holy_GreaterBlessingofKings")
+    local abIc = abBtn:CreateTexture(nil, "ARTWORK")
+    abIc:SetSize(15, 15)
+    abIc:SetPoint("LEFT", 6, 0)
+    abIc:SetTexture(abTex)
+    PS.ApplyCleanCrop(abIc, abTex)
+    abBtn.icon = abIc
+    local abTxt = PS.MakeText(abBtn, "B", 11.5)
+    abTxt:SetPoint("LEFT", abIc, "RIGHT", 5, 0)
+    abTxt:SetText("Автобафф")
+    abBtn.txt = abTxt
+    f.quickAutoBuffBtn = abBtn
+
+    function f:UpdateModeAutoBuffBtn()
+        if not self.quickAutoBuffBtn then return end
+        local sc = TalorianTP.serverCtrl
+        local srvAuto = sc and sc.tal and sc.tal.auto
+        if srvAuto == false then
+            PS.PaintBtn(self.quickAutoBuffBtn, "dark")
+            self.quickAutoBuffBtn.txt:SetText("|cfff7dfb5Баффнуть|r")
+        else
+            PS.PaintBtn(self.quickAutoBuffBtn, "green")
+            self.quickAutoBuffBtn.txt:SetText("|cfff7dfb5Автобафф|r")
+        end
+    end
+
+    abBtn:SetScript("OnClick", function(_, mouseBtn)
+        if mouseBtn == "RightButton" then
+            local sc = TalorianTP.serverCtrl
+            if sc and type(sc.SetTalAuto) == "function" then
+                sc:SetTalAuto(not sc.tal.auto)
+                TalorianTP.Print("Автобафф Талориана при вызове: " .. (sc.tal.auto and "|cff40ff40ВКЛ|r" or "|cffff8080ВЫКЛ|r"))
+                f:UpdateModeAutoBuffBtn()
+            end
+            return
+        end
+        TalorianTP:TriggerBufferAutoCast("btn")
+    end)
+    abBtn:SetScript("OnEnter", function(self)
+        local sc = TalorianTP.serverCtrl
+        local srvAuto = sc and sc.tal and sc.tal.auto
+        GameTooltip:SetOwner(self, "ANCHOR_TOP")
+        GameTooltip:SetText("|cffffd200Быстрый автобафф Талориана|r")
+        GameTooltip:AddLine("ЛКМ: сразу наложить все выбранные баффы (без смены режима телепорта и без меню выбора).", 0.9, 0.9, 0.9, true)
+        GameTooltip:AddLine("ПКМ: вкл/выкл серверный автобафф при вызове (сейчас: " .. (srvAuto == false and "|cffff8080ВЫКЛ|r" or "|cff40ff40ВКЛ|r") .. ").", 0.78, 0.86, 0.95, true)
+        GameTooltip:Show()
+    end)
+    abBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    f:UpdateModeAutoBuffBtn()
+
     function f:UpdateModeHighlight()
         UI.PaintActiveGroup(self.modeBtns, TalorianTP_DB and TalorianTP_DB.mode or "teleport")
+        self:UpdateModeAutoBuffBtn()
         self:UpdateHeaderTarget()
     end
 end
@@ -5152,9 +5368,20 @@ SlashCmdList["TALORIANTP"] = function(msg)
         local ok = SummonTalorianIfNeeded()
         TalorianTP.Print("Вызов SummonTalorianIfNeeded: " .. tostring(ok))
         return
-    elseif msg == "mark" then
-        local marked = CheckAndMarkTalorian(true)
-        TalorianTP.Print("Проверка и разметка Талориана: " .. tostring(marked))
+    elseif msg == "mark" or msg == "mark toggle" then
+        TalorianTP:SetAutoMarkDiamond(TalorianTP_DB and TalorianTP_DB.autoMarkDiamond == false)
+        return
+    elseif msg == "mark on" or msg == "mark 1" then
+        TalorianTP:SetAutoMarkDiamond(true)
+        return
+    elseif msg == "mark off" or msg == "mark 0" or msg == "nomark" then
+        TalorianTP:SetAutoMarkDiamond(false)
+        return
+    elseif msg == "buff" then
+        TalorianTP:TriggerBufferAutoCast("slash")
+        return
+    elseif msg == "autobuff" then
+        TalorianTP:SetBufferAutoCast(TalorianTP_DB and TalorianTP_DB.bufferAutoCast == false)
         return
     elseif msg == "parse" or msg == "attune" or msg == "stat" then
         TalorianTP_ToggleAnalysisWindow()

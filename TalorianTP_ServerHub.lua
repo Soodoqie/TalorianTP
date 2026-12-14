@@ -191,6 +191,10 @@ local function NotifyUI()
     if SC.panel and SC.panel.Refresh and SC.panel:IsShown() then
         SC.panel:Refresh()
     end
+    local mf = rawget(_G, "TalorianMainFrame")
+    if mf and type(mf.UpdateModeAutoBuffBtn) == "function" then
+        mf:UpdateModeAutoBuffBtn()
+    end
 end
 
 local function SetStatus(txt)
