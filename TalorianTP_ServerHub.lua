@@ -19,6 +19,9 @@ local tonumber, tostring, pairs, ipairs = tonumber, tostring, pairs, ipairs
 local IsServerAddonMsg = AP.IsServerAddonMsg
 local SendAddonWhisp = AP.SendServerWhisp
 local SendSrv = AP.SendPrimeMessage
+local function Recent(prefix, body, interval)
+    return AP.RecentCommand and AP:RecentCommand(prefix, body, interval)
+end
 local HasBit = AP.HasBit
 local FormatShortNum = AP.FormatShortNum
 local FormatGold = AP.FormatGold
@@ -208,27 +211,69 @@ end
 ---------------------------------------------------------------------------
 local pepeQueue, pepeLastSend = {}, 0
 local queueDriver = CreateFrame("Frame")
-local buildQueue, buildLastSend, buildRunning = {}, 0, false
+local buildQueue, buildLastSend, buildRunning, activeBuild = {}, 0, false, nil
+local pendingSpec, pendingLoot, buildGroup
+local LOOT_TIMEOUT_TEXT = "Сервер не подтвердил изменение автосбора."
+local LOOT_REJECTED_TEXT = "Сервер оставил прежнее состояние автосбора."
+local SPEC_TIMEOUT, SPEC_POLL = 8, 0.32
+local LOOT_TIMEOUT = 2
 
-local function DispatchPepeBody(body)
-    pepeLastSend = GetTime()
-    -- Send directly via addon whisper instead of calling FrameXML PrimePepe.Send,
-    -- avoiding any insecure execution taint inside custom_pepe.lua (double-jump handlers).
-    return SendAddonWhisp("ACMSG_PEPE", body)
+local function ReadTalentNumber(fn)
+    if type(fn) ~= "function" then return nil end
+    local ok, value = pcall(fn)
+    local n = ok and tonumber(value)
+    if IsFiniteNum(n) and n > 0 and n == math_floor(n) then return n end
 end
 
-function SC:SendPepeQueued(body)
+local function ActiveGroup()
+    local ct = rawget(_G, "C_Talent")
+    local native = ReadTalentNumber(GetActiveTalentGroup)
+    local custom = ReadTalentNumber(type(ct) == "table" and ct.GetActiveTalentGroup)
+    -- C_Talent reports 1 until its optional spec cache has been populated.
+    if custom == 1 and native and native > 1 and type(ct.GetSpecInfoCache) == "function" then
+        local ok, cache = pcall(ct.GetSpecInfoCache)
+        if not ok or not cache then return native end
+    end
+    return custom or native
+end
+
+local function SelectedCurrency()
+    local ct = rawget(_G, "C_Talent")
+    local selected = ReadTalentNumber(type(ct) == "table" and ct.GetSelectedCurrency)
+    return selected and selected - 1
+end
+
+local function DispatchPepeBody(body)
+    -- Send directly via addon whisper instead of calling FrameXML PrimePepe.Send,
+    -- avoiding any insecure execution taint inside custom_pepe.lua (double-jump handlers).
+    if not SendAddonWhisp("ACMSG_PEPE", body) then return false end
+    pepeLastSend = GetTime()
+    return true
+end
+
+function SC:SendPepeQueued(body, onFailure)
     local now = GetTime()
+    local serial
+    if body == "req" then
+        local last = AP.GetLastReadAt and AP:GetLastReadAt("ACMSG_PEPE", body)
+        if last and now - last < 2.5 then return true end
+        for _, pending in ipairs(pepeQueue) do if pending.body == body then return true end end
+        serial = AP.GetReadSerial and AP:GetReadSerial("ACMSG_PEPE", "req")
+    elseif #pepeQueue > 0 and pepeQueue[#pepeQueue].body == body then
+        if onFailure then pepeQueue[#pepeQueue].onFailure = onFailure end
+        return true
+    elseif #pepeQueue == 0 and Recent("ACMSG_PEPE", body, 0.46) then
+        return true
+    end
     local ap = rawget(_G, "AttuneParser")
     local lastG = (type(ap) == "table" and tonumber(ap._lastAddonWhispAt)) or 0
     local holdG = (type(ap) == "table" and tonumber(ap._whisperHoldUntil)) or 0
     if #pepeQueue == 0 and (now - pepeLastSend) >= 0.36 and now >= holdG and (now - lastG) >= 0.36 then
         return DispatchPepeBody(body)
     end
-    if #pepeQueue < 12 then
-        pepeQueue[#pepeQueue + 1] = body
-        queueDriver:Show()
-    end
+    if #pepeQueue >= 12 then return false end
+    pepeQueue[#pepeQueue + 1] = { body = body, serial = serial, onFailure = onFailure }
+    queueDriver:Show()
     return true
 end
 
@@ -237,17 +282,19 @@ local function RunNextBuildStep()
         buildRunning = false
         return
     end
-    if TTP.IsInCombat() then
-        buildQueue = {}
-        buildRunning = false
-        SetStatus("|cffff6060Смена набора прервана: бой!|r")
-        return
+    local combat = TTP.IsInCombat()
+    if combat or (buildGroup and ActiveGroup() ~= buildGroup) then
+        buildQueue, buildRunning = {}, false
+        SetStatus(combat and "Смена набора прервана из-за боя." or "Специализация изменилась. Набор остановлен.")
+        return false
     end
     local step = table.remove(buildQueue, 1)
     buildLastSend = GetTime()
-    local ok, err = pcall(step.fn)
-    if not ok and DEFAULT_CHAT_FRAME then
-        TTP.Chat("|cffff5555[Talorian Набор]|r " .. tostring(err))
+    local ok, sent = pcall(step.fn)
+    if not ok or sent == false then
+        buildQueue, buildRunning = {}, false
+        SetStatus("|cffff6060Смена набора остановлена. Не удалось отправить команду.|r")
+        return false
     end
     if step.msg then SetStatus(step.msg) end
     if #buildQueue == 0 then
@@ -256,32 +303,116 @@ local function RunNextBuildStep()
 end
 
 local stateSyncQueue, stateSyncLast = {}, 0
+local statePending, stateSent = {}, {}
+local function GotState(key)
+    -- A valid reply received after enqueue also satisfies a manual refresh.
+    -- Never treat a cached 'loaded' flag as a reply to a new manual request.
+    local pending = statePending[key]
+    if pending then pending.answered = true end
+    if key == "pepe" then
+        for i = #pepeQueue, 1, -1 do
+            if pepeQueue[i].body == "req" then table.remove(pepeQueue, i) end
+        end
+    end
+end
+local stateReads = {
+    tal = { "ACMSG_TALORIAN", "get" },
+    vault = { "ACMSG_GOLDVAULT", "get" },
+    pepe = { "ACMSG_PEPE", "req" },
+    tier = { "ACMSG_DUNGEON_LEVEL_INFO_REQUEST", "" },
+    aoe = { "ACMSG_AOE_LOOT_TOGGLE", "" },
+}
+
+local function AlreadyRequested(key, now, force, queuedAt)
+    if not AP.GetLastReadAt then return false end
+    local read = stateReads[key]
+    local last = AP:GetLastReadAt(read[1], read[2])
+    -- UnitPopup already sends this optional read at login. A silent realm
+    -- does not need another automatic probe every time the window opens.
+    if key == "aoe" and last and not force then return true end
+    return last and now >= last and ((queuedAt and last >= queuedAt) or now - last < (force and 2.5 or 5))
+end
+
+-- Share one job per state across /ttp, login and refresh. Recheck on dispatch:
+-- the native UI can deliver the answer while a job is still waiting.
+local function NeedState(key)
+    if key == "tal" then return not SC.tal.loaded end
+    if key == "vault" then return not SC.gv.loaded end
+    if key == "pepe" then
+        SC:SyncPepeFromGlobal()
+        return not SC.pepe.loaded
+    end
+    if key == "tier" then return not SC.dung.tierLoaded end
+    if key == "aoe" then return not SC.dung.aoeLoaded end
+end
+
+local function EnqueueState(key, force)
+    local pending = statePending[key]
+    if pending then
+        if force then
+            pending.force = true
+            if pending.answered then
+                pending.answered, pending.queuedAt = false, GetTime()
+            end
+        end
+        return
+    end
+    if not force and not NeedState(key) then return end
+    local last = stateSent[key]
+    local now = GetTime()
+    if AlreadyRequested(key, now, force) then return end
+    if last and now >= last and now - last < (force and 2.5 or 5) then return end
+    -- Some realms do not implement this optional query. Don't poll on each open.
+    if key == "aoe" and last and not force then return end
+    local job = { key = key, force = force, queuedAt = now }
+    if #stateSyncQueue == 0 then stateSyncLast = now end
+    statePending[key] = job
+    stateSyncQueue[#stateSyncQueue + 1] = job
+    queueDriver:Show()
+end
+
+local function RequestState(key)
+    local read = stateReads[key]
+    if key == "tal" then return SendSrv(read[1], read[2]) end
+    if key == "pepe" then return SC:SendPepeQueued(read[2]) end
+    return SendAddonWhisp(read[1], read[2])
+end
 
 queueDriver:Hide()
+local nextStateCheck = 0
 queueDriver:SetScript("OnUpdate", function(self)
     local now = GetTime()
-    local ap = rawget(_G, "AttuneParser")
-    local lastG = (type(ap) == "table" and tonumber(ap._lastAddonWhispAt)) or 0
-    local holdG = (type(ap) == "table" and tonumber(ap._whisperHoldUntil)) or 0
-    local apBusy = (type(ap) == "table") and (
-        (type(ap.IsValdrisBusy) == "function" and ap.IsValdrisBusy(false, 0))
-        or (ap.aucEngine and ap.aucEngine.state ~= "IDLE")
-        or (ap.serverSync and ap.serverSync.ibSplit and ap.serverSync.ibSplit.running)
-    )
+    local lastG = tonumber(AP._lastAddonWhispAt) or 0
+    local holdG = tonumber(AP._whisperHoldUntil) or 0
     if #pepeQueue > 0 and (now - pepeLastSend) >= 0.46 then
         if now >= holdG and (now - lastG) >= 0.44 then
-            local b = table.remove(pepeQueue, 1)
-            DispatchPepeBody(b)
+            local pending = table.remove(pepeQueue, 1)
+            local answered = pending.serial and AP:GetReadSerial("ACMSG_PEPE", "req") ~= pending.serial
+            if not answered and not DispatchPepeBody(pending.body) then
+                if pending.onFailure then pending.onFailure() end
+                SetStatus("Не удалось отправить команду талисмана.")
+            end
         end
     elseif buildRunning and #buildQueue > 0 and (now - buildLastSend) >= 0.32 then
         if now >= holdG and (now - lastG) >= 0.32 then
             RunNextBuildStep()
         end
     elseif #stateSyncQueue > 0 and (now - stateSyncLast) >= 0.50 then
-        if not apBusy and now >= holdG and (now - lastG) >= 0.44 then
-            local job = table.remove(stateSyncQueue, 1)
-            stateSyncLast = now
-            if type(job) == "function" then pcall(job) end
+        if now >= nextStateCheck and now >= holdG and (now - lastG) >= 0.44 then
+            if NS.IsServerWorkBusy() then
+                nextStateCheck = now + 0.1
+                return
+            end
+            while #stateSyncQueue > 0 do
+                local job = table.remove(stateSyncQueue, 1)
+                statePending[job.key] = nil
+                if not job.answered and (job.force or NeedState(job.key))
+                    and not AlreadyRequested(job.key, now, job.force, job.queuedAt) then
+                    stateSyncLast = now
+                    if RequestState(job.key) then stateSent[job.key] = now end
+                    break
+                end
+            end
         end
     end
     if #stateSyncQueue == 0 and #pepeQueue == 0 and (not buildRunning or #buildQueue == 0) then
@@ -294,7 +425,7 @@ end)
 ---------------------------------------------------------------------------
 function SC:SyncPepeFromGlobal()
     local pp = rawget(_G, "PrimePepe")
-    if type(pp) == "table" then
+    if type(pp) == "table" and (tonumber(pp.cur) or tonumber(pp.mask)) then
         if tonumber(pp.cur) then SC.pepe.cur = tonumber(pp.cur) end
         if tonumber(pp.mask) then SC.pepe.mask = tonumber(pp.mask) end
         if tonumber(pp.sel) then SC.pepe.sel = tonumber(pp.sel) end
@@ -307,52 +438,35 @@ end
 function SC:RequestAllStates(force, opts)
     local now = (type(GetTime) == "function" and GetTime()) or 0
     local isLogin = (type(opts) == "table" and opts.login == true) and not force
+    if isLogin and TalorianTP_DB and TalorianTP_DB.enabled == false then return false end
     if not force and not isLogin and SC._lastReqAllAt and (now - SC._lastReqAllAt) < 2.5 then
         SC:SyncPepeFromGlobal()
         return false
     end
     if not isLogin then SC._lastReqAllAt = now end
-    if TTP._comp then
-        TTP._comp.retLastReqAt = now
-        TTP._comp.retReqPendingAt = 0
-    end
     SC:SyncPepeFromGlobal()
-    local skipTalGet = (not force) and SC.tal.loaded
-    local skipRetGet = (not force) and SC.ret.loaded
-    local skipPepeReq = (not force) and SC.pepe.loaded and (isLogin or (tonumber(SC.pepe.mask) or 0) > 0 or (tonumber(SC.pepe.cur) or 0) > 0)
-    -- Pace all login queries via queueDriver (0.50s gap) so we never burst whispers
-    -- into the server's 250ms anti-flood and drop FrameXML syncs like Paragon/SlotSockets.
-    -- On passive login, native Custom_Pepe (0s), Custom_CompanionName (0s) and Custom_Talorian (3s)
-    -- already load these states; GoldVault/DungeonLevel/AoELoot load lazily when opening /ttp.
-    stateSyncQueue = {}
-    if not skipTalGet then
-        stateSyncQueue[#stateSyncQueue + 1] = function() SendSrv("ACMSG_TALORIAN", "get") end
+    EnqueueState("tal", force)
+    -- Companion actions and window refresh share the existing PRIMERET timer.
+    -- Never bring forward a pending post-summon read or enqueue a second one.
+    local comp = TTP._comp
+    local lastRet = AP.GetLastReadAt and AP:GetLastReadAt("ACMSG_PRIMERET", "get")
+    if (force or not SC.ret.loaded) and comp and (comp.retReqPendingAt or 0) <= 0
+        and (not lastRet or now - lastRet >= 2.5)
+        and ((comp.retLastReqAt or 0) <= 0 or now - comp.retLastReqAt >= 2.5) then
+        TTP.ScheduleRetinueSync(0.55, nil, nil, not isLogin)
     end
-    if not skipRetGet then
-        stateSyncQueue[#stateSyncQueue + 1] = function() SendAddonWhisp("ACMSG_PRIMERET", "get") end
-    end
-    if not isLogin and (force or not SC.gv.loaded) then
-        stateSyncQueue[#stateSyncQueue + 1] = function() SendAddonWhisp("ACMSG_GOLDVAULT", "get") end
-    end
-    if not skipPepeReq then
-        stateSyncQueue[#stateSyncQueue + 1] = function() SC:SendPepeQueued("req") end
-    end
-    if not isLogin and (force or not SC.dung.tierLoaded) then
-        stateSyncQueue[#stateSyncQueue + 1] = function() SendAddonWhisp("ACMSG_DUNGEON_LEVEL_INFO_REQUEST", "") end
-    end
-    if not isLogin and (force or not SC.dung.aoeLoaded) then
-        stateSyncQueue[#stateSyncQueue + 1] = function() SendAddonWhisp("ACMSG_AOE_LOOT_TOGGLE", "") end
-    end
-    stateSyncLast = now
-    if #stateSyncQueue > 0 then
-        queueDriver:Show()
+    if not isLogin then EnqueueState("vault", force) end
+    EnqueueState("pepe", force)
+    if not isLogin then
+        EnqueueState("tier", force)
+        EnqueueState("aoe", force)
     end
     return true
 end
 
 function SC:ToggleTalBuffBit(bitIdx, isPal)
     if not SC.tal.loaded then
-        SendSrv("ACMSG_TALORIAN", "get")
+        EnqueueState("tal", false)
         SetStatus("Синхронизация баффов Талориана, повторите клик...")
         return nil
     end
@@ -370,43 +484,59 @@ function SC:ToggleTalBuffBit(bitIdx, isPal)
     else
         cur = wasOn and (cur - (2 ^ bitIdx)) or (cur + (2 ^ bitIdx))
     end
+    if not SendSrv("ACMSG_TALORIAN", "set:" .. tostring(cur)) then return nil end
     SC.tal.mask = cur
-    SendSrv("ACMSG_TALORIAN", "set:" .. tostring(cur))
     NotifyUI()
     return cur
 end
 
 function SC:SetTalAuto(on)
+    local body = on and "auto:1" or "auto:0"
+    if not Recent("ACMSG_TALORIAN", body, 0.5) and not SendSrv("ACMSG_TALORIAN", body) then return false end
     SC.tal.auto = on and true or false
-    SendSrv("ACMSG_TALORIAN", "auto:" .. (SC.tal.auto and "1" or "0"))
     NotifyUI()
+    return true
 end
 
 function SC:CastTalBuffNow()
-    SendSrv("ACMSG_TALORIAN", "buff")
+    if Recent("ACMSG_TALORIAN", "buff", 1.2) then return true end
+    if not SendSrv("ACMSG_TALORIAN", "buff") then
+        SetStatus("Не удалось запросить бафф Талориана.")
+        return false
+    end
     SetStatus("Запрошен бафф Талориана.")
+    return true
 end
 
 function SC:ToggleTalFav(destName)
     if not destName or destName == "" then return false end
-    SendSrv("ACMSG_TALORIAN", "fav:" .. destName)
+    if not SendSrv("ACMSG_TALORIAN", "fav:" .. destName) then return false end
     SC.tal.fav[destName] = not SC.tal.fav[destName]
     NotifyUI()
     return true
 end
 
+local function ChangeRetinue(body)
+    -- The realm ignores changes closer than 250 ms and returns the old layout.
+    if Recent("ACMSG_PRIMERET", nil, 0.26) then
+        SetStatus("Подождите обновления свиты.")
+        return false
+    end
+    return SendAddonWhisp("ACMSG_PRIMERET", body)
+end
+
 function SC:CycleRetinueSlot(kind)
     local cur = SC.ret.slots[kind] or 0
     local nxt = (cur + 1) % 5
+    if not ChangeRetinue(string.format("set:%d:%d", kind, nxt)) then return nil end
     SC.ret.slots[kind] = nxt
-    SendAddonWhisp("ACMSG_PRIMERET", string.format("set:%d:%d", kind, nxt))
     NotifyUI()
     return nxt
 end
 
 function SC:ToggleRetResummon()
+    if not ChangeRetinue(SC.ret.resummon and "resummon:0" or "resummon:1") then return false end
     SC.ret.resummon = not SC.ret.resummon
-    SendAddonWhisp("ACMSG_PRIMERET", "resummon:" .. (SC.ret.resummon and "1" or "0"))
     if SC.ret.resummon and TTP._comp then
         TTP._comp.errorBackoffUntil = 0
         TTP._comp.errorStreak = 0
@@ -417,13 +547,14 @@ function SC:ToggleRetResummon()
 end
 
 function SC:ResetRetinue()
-    SendAddonWhisp("ACMSG_PRIMERET", "reset")
+    if not ChangeRetinue("reset") then return false end
     SetStatus("Позиции свиты сброшены.")
 end
 
 function SC:GoldVaultTransfer(mode, copperArg)
     local now = GetTime()
-    if (now - (SC.gv.lastOpAt or 0)) < 3.05 then
+    if mode ~= "dep" and mode ~= "wd" and mode ~= "dep_excess" then return false end
+    if (SC.gv.lastOpAt or 0) > 0 and now - SC.gv.lastOpAt < 3.05 then
         local waitS = 3.05 - (now - SC.gv.lastOpAt)
         SetStatus(string.format("Сейф золота: подождите %.1fс (восстановление).", waitS))
         return false
@@ -467,9 +598,12 @@ function SC:GoldVaultTransfer(mode, copperArg)
         SetStatus("Укажите корректную сумму > 0.")
         return false
     end
-    SC.gv.lastOpAt = now
     local body = (mode == "wd" and "wd:" or "dep:") .. tostring(copper)
-    SendAddonWhisp("ACMSG_GOLDVAULT", body)
+    if not SendAddonWhisp("ACMSG_GOLDVAULT", body) then
+        SetStatus("Не удалось отправить запрос в сейф золота.")
+        return false
+    end
+    SC.gv.lastOpAt = now
     SetStatus((mode == "wd" and "Снятие: " or "Внесение: ") .. FormatGold(copper))
     return true
 end
@@ -549,10 +683,20 @@ function SC:ApplyPepePreset(slotKey)
                 if HasBit(SC.pepe.mask, i - 1) then targetSkin = i; break end
             end
         end
-        SC:SendPepeQueued("set:" .. tostring(targetSkin))
+        -- PrimePepe may still show the old skin while a preset is queued.
+        local body = "set:" .. tostring(targetSkin)
+        local requested = Recent("ACMSG_PEPE", body, 0.6)
+        for i = #pepeQueue, 1, -1 do
+            local queued = pepeQueue[i].body
+            if queued == "off" or queued:sub(1, 4) == "set:" then
+                requested = queued == body
+                break
+            end
+        end
+        if not requested and not SC:SendPepeQueued(body) then return false end
         SC.pepe.cur = targetSkin
     end
-    SC:SendPepeQueued("perks:" .. tostring(safeMask))
+    if not SC:SendPepeQueued(string.format("perks:%d", safeMask)) then return false end
     SC.pepe.sel = safeMask
     SetStatus(string.format("Талисман '%s': применено %d/%d бонусов.", tostring(slotKey), used, maxSlots))
     return true
@@ -562,7 +706,7 @@ function SC:TogglePepeSummon()
     SC:SyncPepeFromGlobal()
     if (SC.pepe.cur or 0) > 0 then
         SC.pepe.prevSkin = SC.pepe.cur
-        SC:SendPepeQueued("off")
+        if not SC:SendPepeQueued("off") then return false end
         SC.pepe.cur = 0
     else
         local sk = SC.pepe.prevSkin or 1
@@ -572,7 +716,7 @@ function SC:TogglePepeSummon()
             end
         end
         if sk > 0 and (SC.pepe.mask or 0) > 0 then
-            SC:SendPepeQueued("set:" .. tostring(sk))
+            if not SC:SendPepeQueued("set:" .. tostring(sk)) then return false end
             SC.pepe.cur = sk
         end
     end
@@ -580,15 +724,19 @@ function SC:TogglePepeSummon()
 end
 
 function SC:SetDungeonTier(lvl)
-    lvl = tonumber(lvl) or 1
-    if lvl < 1 or lvl > 4 then return false end
-    SC.dung.tier = lvl
+    lvl = tonumber(lvl)
+    if not lvl or lvl < 1 or lvl > 4 or lvl ~= math_floor(lvl) then return false end
     local mp3 = rawget(_G, "MPlusV3")
-    if mp3 and mp3.on and type(GetDungeonDifficulty) == "function" and GetDungeonDifficulty() == 3 then
-        SendSrv("ACMSG_MPLUS_DLEVEL", tostring(lvl))
-    else
-        SendAddonWhisp("ACMSG_DUNGEON_LEVEL_SET", tostring(lvl))
+    local mythic = mp3 and mp3.on and type(GetDungeonDifficulty) == "function" and GetDungeonDifficulty() == 3
+    local op = mythic and "ACMSG_MPLUS_DLEVEL" or "ACMSG_DUNGEON_LEVEL_SET"
+    local send = mythic and SendSrv or SendAddonWhisp
+    if Recent(op, tostring(lvl), 0.51) then return true end
+    if mythic and Recent(op, nil, 0.51) then
+        SetStatus("Подождите смены уровня подземелья.")
+        return false
     end
+    if not send(op, tostring(lvl)) then return false end
+    SC.dung.tier = lvl
     NotifyUI()
     return true
 end
@@ -614,13 +762,41 @@ function SC:ToggleMythic()
         SetStatus("|cffff8040Переключать эпохальный режим может только лидер группы.|r")
         return false
     end
-    local ok = true
+    local ok, result = false, nil
     if type(SetDungeonDifficulty) == "function" then
-        ok = pcall(SetDungeonDifficulty, nextVal and 3 or 1)
+        ok, result = pcall(SetDungeonDifficulty, nextVal and 3 or 1)
+        ok = ok and result ~= false
+    elseif nextVal then
+        ok = SendSrv("ACMSG_MPLUS_EPIC", "1")
     end
     if ok then
         SC.dung.mythic = nextVal
-        SendSrv("ACMSG_MPLUS_EPIC", SC.dung.mythic and "1" or "0")
+        -- Hardmode treats any MPLUS_EPIC body (even "0") as enable.
+        -- Let the native difficulty change settle before the enable-only fallback.
+        if nextVal and type(SetDungeonDifficulty) == "function" then
+            AP.After(0.65, function()
+                if not SC.dung.mythic then return end
+                if type(GetDungeonDifficulty) == "function" and GetDungeonDifficulty() == 3 then return end
+                if TTP.IsInCombat() or (type(IsInInstance) == "function" and IsInInstance())
+                    or (type(GetNumPartyMembers) == "function" and GetNumPartyMembers() > 0)
+                    or (type(GetNumRaidMembers) == "function" and GetNumRaidMembers() > 0) then
+                    SC.dung.mythic = false
+                    NotifyUI()
+                    return
+                end
+                if Recent("ACMSG_MPLUS_EPIC", nil, 1) then return end
+                if not SendSrv("ACMSG_MPLUS_EPIC", "1") then
+                    SC.dung.mythic = false
+                    SetStatus("Не удалось отправить запрос эпохального режима.")
+                end
+            end, "ttp_epic_fallback")
+        end
+        if type(GetDungeonDifficulty) == "function" then
+            AP.After(2.5, function()
+                SC.dung.mythic = GetDungeonDifficulty() == 3
+                NotifyUI()
+            end, "ttp_epic_check")
+        end
     else
         SetStatus("|cffff8040Не удалось переключить сложность (нужен лидер группы/вне боя).|r")
     end
@@ -629,16 +805,27 @@ function SC:ToggleMythic()
 end
 
 function SC:ToggleAoELoot()
-    local cur
-    if SC.dung.aoeLoot ~= nil then
-        cur = SC.dung.aoeLoot
-    else
-        cur = (type(GetCVar) == "function" and GetCVar("aoeLootEnabled") == "1") or false
+    if pendingLoot then return false end
+    local previous = self.dung.aoeLoot
+    local current = previous
+    if current == nil then
+        current = type(GetCVar) == "function" and GetCVar("aoeLootEnabled") == "1"
     end
-    local nxt = not cur
-    SC.dung.aoeLoot = nxt
-    SendAddonWhisp("ACMSG_AOE_LOOT_TOGGLE", nxt and "1" or "0")
+    local body = current and "0" or "1"
+    if Recent("ACMSG_AOE_LOOT_TOGGLE", body, 0.5) then return false end
+    if not SendAddonWhisp("ACMSG_AOE_LOOT_TOGGLE", body) then return false end
+
+    local request = { previous = previous, desired = not current }
+    pendingLoot = request
+    self.dung.aoeLoot = request.desired
     NotifyUI()
+    AP.After(LOOT_TIMEOUT, function()
+        if pendingLoot ~= request then return end
+        pendingLoot = nil
+        SC.dung.aoeLoot = request.previous
+        SetStatus(LOOT_TIMEOUT_TEXT)
+    end, "ttp_aoe_confirmation")
+    return true
 end
 
 ---------------------------------------------------------------------------
@@ -647,18 +834,8 @@ end
 function SC:CaptureBuildPreset(idx, customName)
     idx = tonumber(idx) or 1
     local db = EnsureSCDB()
-    local specGroup = 1
-    local ct = rawget(_G, "C_Talent")
-    if type(ct) == "table" and type(ct.GetActiveTalentGroup) == "function" then
-        specGroup = tonumber((ct.GetActiveTalentGroup())) or 1
-    elseif type(GetActiveTalentGroup) == "function" then
-        specGroup = tonumber((GetActiveTalentGroup())) or 1
-    end
-    local currencyIdx = -1
-    if specGroup > 2 and type(ct) == "table" and type(ct.GetSelectedCurrency) == "function" then
-        local c = tonumber((ct.GetSelectedCurrency()))
-        if c and c > 0 then currencyIdx = c - 1 else currencyIdx = 0 end
-    end
+    local specGroup = ActiveGroup() or 1
+    local currencyIdx = specGroup > 2 and SelectedCurrency() or -1
 
     local pearkIds = {}
     local pp = rawget(_G, "PearkProgress")
@@ -719,12 +896,157 @@ function SC:CaptureBuildPreset(idx, customName)
     return preset
 end
 
-function SC:ApplyBuildPreset(idx)
+local function ValidPreset(preset)
+    if type(preset) ~= "table" or type(preset.pearkSetIds) ~= "table" then return false end
+    -- ipairs would silently stop at the first missing index and the diff
+    -- would deactivate all subsequent perks in a damaged saved preset.
+    local count, last = 0, 0
+    for key, value in pairs(preset.pearkSetIds) do
+        if not IsFiniteNum(key) or key < 1 or key ~= math_floor(key) then return false end
+        local id = tonumber(value)
+        if not IsFiniteNum(id) or id < 1 or id ~= math_floor(id) then return false end
+        count, last = count + 1, math_max(last, key)
+    end
+    if count ~= last then return false end
+    for _, field in ipairs({"sfTree", "sfV2", "sfV4"}) do
+        local n = preset[field]
+        if n ~= nil and (not IsFiniteNum(n) or n < 0 or n ~= math_floor(n)) then return false end
+    end
+    local group = tonumber(preset.specGroup)
+    return IsFiniteNum(group) and group > 0 and group == math_floor(group)
+end
+
+-- Wait for the client to report the new group before computing the perk
+-- diff. Changing spec can replace the whole PearkProgress table.
+local function CheckSpec(request)
+    if pendingSpec ~= request then return end
+    if TTP.IsInCombat() or EnsureSCDB().buildPresets[request.index] ~= request.preset then
+        pendingSpec = nil
+        SetStatus("Смена набора прервана.")
+    elseif GetTime() >= request.deadline then
+        pendingSpec = nil
+        SetStatus("Клиент не подтвердил специализацию и таланты. Набор остановлен.")
+    elseif ActiveGroup() == request.group and (not request.needsPerks or type(PearkProgress) == "table") then
+        pendingSpec = nil
+        SC:ApplyBuildPreset(request.index, request)
+    else
+        AP.After(SPEC_POLL, function() CheckSpec(request) end, "ttp_check_spec")
+    end
+end
+
+local function StartSpecChange(idx, preset, group)
+    local currency = -1
+    if group > 2 then
+        currency = SelectedCurrency()
+        if not currency then
+            SetStatus("Сначала выберите валюту в окне талантов.")
+            return false
+        end
+    end
+    local body = string.format("%d:%d", group, currency)
+    if pendingSpec and (pendingSpec.body == body or pendingSpec.group ~= group) then return false end
+
+    local ct = rawget(_G, "C_Talent")
+    local setter = group <= 2 and type(SetActiveTalentGroup) == "function" and SetActiveTalentGroup
+        or (type(ct) == "table" and ct.SetActiveTalentGroup)
+    if type(setter) ~= "function" then
+        SetStatus("Смена специализации недоступна в этом клиенте.")
+        return false
+    end
+    if not Recent("ACMSG_ACTIVATE_SPEC", body, 0.6) then
+        local ok, result = pcall(setter, group)
+        if not ok or result == false then
+            SetStatus("Не удалось переключить специализацию.")
+            return false
+        end
+    end
+    local request = {
+        index = idx, group = group, body = body, preset = preset,
+        needsPerks = type(PearkProgress) == "table" or #(preset.pearkSetIds or {}) > 0,
+        deadline = GetTime() + SPEC_TIMEOUT,
+    }
+    pendingSpec = request
+    SetStatus("Ожидание специализации #" .. group .. "...")
+    AP.After(SPEC_POLL, function() CheckSpec(request) end, "ttp_check_spec")
+    return true
+end
+
+local function PerkActive(id)
+    local info = PearkProgress[id] or PearkProgress[tostring(id)]
+    return type(info) == "table" and not not info.active
+end
+
+local function NeedsPerkOption(id)
+    if not (PerkInformRequiredTargetOption and PerkInformRequiredTargetOption[id]) then return false end
+    return (tonumber(PearkTargetOptions and PearkTargetOptions[id]) or 0) <= 0
+end
+
+local function QueuePerk(id, enable)
+    local prefix = enable and "ACMSG_PERK_ACTIVATE" or "ACMSG_PERK_DEACTIVATE"
+    buildQueue[#buildQueue + 1] = {
+        msg = (enable and "Активация таланта #" or "Отключение таланта #") .. id .. "...",
+        fn = function()
+            if type(PearkProgress) ~= "table" then return false end
+            if PerkActive(id) == enable then return true end
+            if enable and NeedsPerkOption(id) then return false end
+            if Recent(prefix, id, 0.5) then return true end
+            return SendSrv(prefix, tostring(id))
+        end,
+    }
+end
+
+local function PlanPerks(ids)
+    if type(PearkProgress) ~= "table" then
+        if #ids == 0 then return true end
+        SetStatus("Данные талантов ещё не получены.")
+        return false
+    end
+
+    -- Check the entire target before removing any current perks.
+    local wanted, enable, disable = {}, {}, {}
+    for _, value in ipairs(ids) do
+        local id = tonumber(value)
+        if not wanted[id] and not PerkActive(id) then
+            if NeedsPerkOption(id) then
+                SetStatus("Сначала выберите вариант таланта #" .. id .. " в окне талантов.")
+                return false
+            end
+            enable[#enable + 1] = id
+        end
+        wanted[id] = true
+    end
+    for key, info in pairs(PearkProgress) do
+        local id = tonumber(key)
+        if id and type(info) == "table" and info.active and not wanted[id] then
+            disable[#disable + 1] = id
+            wanted[id] = true
+        end
+    end
+    table.sort(disable)
+    for _, id in ipairs(disable) do QueuePerk(id, false) end
+    for _, id in ipairs(enable) do QueuePerk(id, true) end
+    return true
+end
+
+local function ForgeMatches(preset)
+    local sf = rawget(_G, "PRIME_SetForge")
+    local branch = sf and sf.branches and sf.branches[preset.sfTree]
+    return branch and sf.activeTree == preset.sfTree
+        and (tonumber(branch.v2) or 0) == (preset.sfV2 or 0)
+        and (tonumber(branch.v4) or 0) == (preset.sfV4 or 0)
+end
+
+function SC:ApplyBuildPreset(idx, confirmed)
     idx = tonumber(idx) or 1
+    if buildRunning and activeBuild == idx then return false end
     local db = EnsureSCDB()
     local preset = db.buildPresets[idx]
     if not preset then
         SetStatus("Набор #" .. idx .. " пуст - сначала сохраните его.")
+        return false
+    end
+    if not ValidPreset(preset) then
+        SetStatus("Набор #" .. idx .. " повреждён. Сохраните его заново.")
         return false
     end
     if TTP.IsInCombat() then
@@ -732,79 +1054,29 @@ function SC:ApplyBuildPreset(idx)
         return false
     end
 
-    buildQueue = {}
-    -- Step 1: Spec
-    local ct = rawget(_G, "C_Talent")
-    local curSpec = (type(ct) == "table" and type(ct.GetActiveTalentGroup) == "function" and ct.GetActiveTalentGroup())
-        or (type(GetActiveTalentGroup) == "function" and GetActiveTalentGroup()) or 1
-    if preset.specGroup and preset.specGroup ~= curSpec then
-        buildQueue[#buildQueue + 1] = {
-            msg = "Переключение специализации #" .. tostring(preset.specGroup) .. "...",
-            fn = function()
-                local cTal = rawget(_G, "C_Talent")
-                local hasCur = type(cTal) == "table" and type(cTal.GetSelectedCurrency) == "function" and cTal.GetSelectedCurrency()
-                if type(cTal) == "table" and type(cTal.SetActiveTalentGroup) == "function" and (preset.specGroup <= 2 or hasCur) then
-                    pcall(cTal.SetActiveTalentGroup, preset.specGroup)
-                elseif preset.specGroup > 2 then
-                    SendSrv("ACMSG_ACTIVATE_SPEC", tostring(preset.specGroup) .. ":" .. tostring(preset.currencyIdx or 0))
-                else
-                    SendSrv("ACMSG_ACTIVATE_SPEC", tostring(preset.specGroup) .. ":-1")
-                end
-            end,
-        }
+    local target = tonumber(preset.specGroup)
+    local current = ActiveGroup()
+    if not current then
+        SetStatus("Не удалось определить специализацию.")
+        return false
     end
+    if confirmed and (current ~= confirmed.group or target ~= current) then return false end
+    if pendingSpec and (pendingSpec.index ~= idx or target == current) then return false end
+    buildQueue, buildRunning, activeBuild, buildGroup = {}, false, idx, target
+    if target and target ~= current then return StartSpecChange(idx, preset, target) end
+    pendingSpec = nil
 
-    -- Step 2: Peark diff (Deactivate removed FIRST so category caps are freed before Activate!)
-    local pp = rawget(_G, "PearkProgress")
-    local wantMap = {}
-    for _, sid in ipairs(preset.pearkSetIds or {}) do wantMap[sid] = true end
-    local reqOpts = rawget(_G, "PerkInformRequiredTargetOption")
-    local targOpts = rawget(_G, "PearkTargetOptions")
+    if not PlanPerks(preset.pearkSetIds) then return false end
 
-    if type(pp) == "table" then
-        local toOff = {}
-        for setID, info in pairs(pp) do
-            local sid = tonumber(setID)
-            if sid and type(info) == "table" and info.active and not wantMap[sid] then
-                toOff[#toOff + 1] = sid
-            end
-        end
-        table.sort(toOff)
-        for _, sid in ipairs(toOff) do
-            buildQueue[#buildQueue + 1] = {
-                msg = "Отключение таланта #" .. sid .. "...",
-                fn = function() SendSrv("ACMSG_PERK_DEACTIVATE", tostring(sid)) end,
-            }
-        end
-
-        for _, sid in ipairs(preset.pearkSetIds or {}) do
-            local curInfo = pp[sid]
-            local isAct = type(curInfo) == "table" and curInfo.active
-            if not isAct then
-                local needsOpt = reqOpts and reqOpts[sid]
-                local hasOpt = targOpts and (tonumber(targOpts[sid]) or 0) > 0
-                if needsOpt and not hasOpt then
-                    SetStatus("|cffffd200Пропуск таланта #" .. sid .. ": выберите вариант в окне талантов.|r")
-                else
-                    buildQueue[#buildQueue + 1] = {
-                        msg = "Активация таланта #" .. sid .. "...",
-                        fn = function() SendSrv("ACMSG_PERK_ACTIVATE", tostring(sid)) end,
-                    }
-                end
-            end
-        end
-    end
-
-    -- Step 3: SetForge T11 recipe if changed
     if preset.sfTree ~= nil and ((preset.sfV2 or 0) > 0 or (preset.sfV4 or 0) > 0) then
-        local sf = rawget(_G, "PRIME_SetForge")
-        local b = (type(sf) == "table" and type(sf.branches) == "table") and sf.branches[preset.sfTree]
-        local same = b and (sf.activeTree == preset.sfTree) and ((tonumber(b.v2) or 0) == (preset.sfV2 or 0)) and ((tonumber(b.v4) or 0) == (preset.sfV4 or 0))
-        if not same then
+        if not ForgeMatches(preset) then
             buildQueue[#buildQueue + 1] = {
                 msg = string.format("Ковка: набор %d (%d+%d)...", preset.sfTree, preset.sfV2 or 0, preset.sfV4 or 0),
                 fn = function()
-                    SendAddonWhisp("ACMSG_SFORGE_APPLY", string.format("%d %d %d", preset.sfTree, preset.sfV2 or 0, preset.sfV4 or 0))
+                    if ForgeMatches(preset) then return true end
+                    local body = string.format("%d %d %d", preset.sfTree, preset.sfV2 or 0, preset.sfV4 or 0)
+                    if Recent("ACMSG_SFORGE_APPLY", body, 0.5) then return true end
+                    return SendAddonWhisp("ACMSG_SFORGE_APPLY", body)
                 end,
             }
         end
@@ -816,8 +1088,7 @@ function SC:ApplyBuildPreset(idx)
     end
     buildRunning = true
     queueDriver:Show()
-    RunNextBuildStep()
-    return true
+    return RunNextBuildStep() ~= false
 end
 
 ---------------------------------------------------------------------------
@@ -1202,16 +1473,23 @@ function SC:_RestorePendingMerchantPepe(db)
         return false
     end
     local prev = SC:SanitizePepeMask(swapMask)
+    local function keepRestore()
+        if SC.pepe.lastMerchSwap ~= nil then return end
+        SC.pepe.lastMerchSwap, SC.pepe.lastMerchWasOff = swapMask, wasOff
+        if db and db.pendingMerchRestoreByChar and ck then
+            db.pendingMerchRestoreByChar[ck] = {mask = swapMask, wasOff = wasOff}
+        end
+    end
+    if not SC:SendPepeQueued(string.format("perks:%d", prev), keepRestore) then return false end
+    if wasOff and not SC:SendPepeQueued("off", keepRestore) then return false end
     SC.pepe.lastMerchSwap = nil
     SC.pepe.lastMerchWasOff = nil
     if db and type(db.pendingMerchRestoreByChar) == "table" and ck then
         db.pendingMerchRestoreByChar[ck] = nil
     end
     if db then db.pendingMerchRestore = nil end
-    SC:SendPepeQueued("perks:" .. tostring(prev))
     SC.pepe.sel = prev
     if wasOff then
-        SC:SendPepeQueued("off")
         SC.pepe.cur = 0
     end
     return true
@@ -1339,6 +1617,8 @@ ev:SetScript("OnEvent", function(_, event, a1, a2, a3, a4)
         local msg = tostring(a2 or "")
         if a1 == "ASMSG_TALORIAN_STATE" then
             local m, au = msg:match("^(%-?%d+)%s+(%d+)")
+            if not (tonumber(m) or tonumber(msg)) then return end
+            GotState("tal")
             SC.tal.mask = tonumber(m) or tonumber(msg) or 0
             if au then SC.tal.auto = (au == "1") end
             SC.tal.loaded = true
@@ -1364,9 +1644,15 @@ ev:SetScript("OnEvent", function(_, event, a1, a2, a3, a4)
             SC.ret.loaded = true
             local nowRecv = GetTime()
             SC.ret.lastRecvAt = nowRecv
-            if TTP._comp then
-                TTP._comp.retLastReqAt = nowRecv
-                TTP._comp.retReqPendingAt = 0
+            local comp = TTP._comp
+            if comp then
+                comp.retLastReqAt = nowRecv
+                -- A reply to a pre-action read may arrive after CallCompanion.
+                -- Keep the one scheduled check unless the reply confirms it.
+                local kind = comp.retExpectedKind
+                if not kind or (f[6 + kind] ~= nil and SC.ret.near[kind] == comp.retExpectedNear) then
+                    NS.ClearRetinueRequest()
+                end
             end
             if prevNearTal ~= SC.ret.near[2] then
                 UpdateAllSecureButtonsMacro()
@@ -1378,7 +1664,9 @@ ev:SetScript("OnEvent", function(_, event, a1, a2, a3, a4)
         elseif a1 == "ASMSG_GOLDVAULT" then
             local kind, val = strsplit("\t", msg)
             if kind == "BAL" then
-                SC.gv.balance = tonumber(val) or 0
+                if not tonumber(val) then return end
+                GotState("vault")
+                SC.gv.balance = tonumber(val)
                 SC.gv.lastErr = ""
                 SC.gv.loaded = true
             elseif kind == "ERR" then
@@ -1389,6 +1677,7 @@ ev:SetScript("OnEvent", function(_, event, a1, a2, a3, a4)
         elseif a1 == "ASMSG_PEPE_STATE" or a1 == "ASMSG_PEPE_OPEN" then
             local c, m, s, n = msg:match("^(%d+)%s+(%d+)%s*(%d*)%s*(%d*)")
             if c then
+                GotState("pepe")
                 SC.pepe.cur = tonumber(c) or 0
                 SC.pepe.mask = tonumber(m) or 0
                 SC.pepe.sel = tonumber(s) or 0
@@ -1400,9 +1689,22 @@ ev:SetScript("OnEvent", function(_, event, a1, a2, a3, a4)
             end
         elseif a1 == "ASMSG_DUNGEON_LEVEL_INFO_RESPONSE" then
             local lv = tonumber(msg)
-            if lv then SC.dung.tier = lv; SC.dung.tierLoaded = true; NotifyUI() end
+            if lv then GotState("tier"); SC.dung.tier = lv; SC.dung.tierLoaded = true; NotifyUI() end
         elseif a1 == "ASMSG_AOE_LOOT_TOGGLE" then
-            if msg == "1" or msg == "0" then SC.dung.aoeLoot = (msg == "1"); SC.dung.aoeLoaded = true; NotifyUI() end
+            if msg == "1" or msg == "0" then
+                GotState("aoe")
+                local request = pendingLoot
+                pendingLoot = nil
+                SC.dung.aoeLoot = (msg == "1")
+                SC.dung.aoeLoaded = true
+                if request and request.desired ~= SC.dung.aoeLoot then
+                    SetStatus(LOOT_REJECTED_TEXT)
+                elseif SC.statusLine == LOOT_REJECTED_TEXT or SC.statusLine == LOOT_TIMEOUT_TEXT then
+                    SetStatus("")
+                else
+                    NotifyUI()
+                end
+            end
         elseif a1 == "ASMSG_MPLUS_EPIC_OFF" then
             SC.dung.mythic = false
             NotifyUI()
@@ -1524,7 +1826,8 @@ function TTP.BuildServerCtrlPanel(parent, mainF)
             b:SetScript("OnEnter", function(self)
                 GameTooltip:SetOwner(self, "ANCHOR_TOP")
                 GameTooltip:SetText(tipTitle, 1, 0.82, 0)
-                if tipBody then GameTooltip:AddLine(tipBody, 0.9, 0.9, 0.9, true) end
+                local body = type(tipBody) == "function" and tipBody() or tipBody
+                if body then GameTooltip:AddLine(body, 0.9, 0.9, 0.9, true) end
                 GameTooltip:Show()
             end)
             b:SetScript("OnLeave", function() GameTooltip:Hide() end)
@@ -1657,21 +1960,39 @@ function TTP.BuildServerCtrlPanel(parent, mainF)
     local tierTips = {
         {
             "|cff1eff001: Необычная сложность|r",
-            "Вы: урон -20%, получаемое исцеление -15%, |cff40ff40опыт +30%|r\nПротивники: здоровье x1.48, удар >= 18% (боссы 36%), крит +20% (боссы +24%).",
+            "Вы: урон -20%, получаемое исцеление -15%, |cff40ff40опыт в чате +30%|r\nПротивники: здоровье x1.48, удар >= 18% (боссы 36%), крит +20% (боссы +24%).",
         },
         {
             "|cffbb79e82: Эпическая сложность|r",
-            "Вы: урон -40%, укл/пар/блок -15, броня -15%, хил -30%, |cff40ff40опыт +60%|r\nПротивники: здоровье x2.18, удар >= 60% (боссы 120%), крит +33% (боссы +40%).",
+            "Вы: урон -40%, укл/пар/блок -15, броня -15%, хил -30%, |cff40ff40опыт в чате +60%|r\nПротивники: здоровье x2.18, удар >= 60% (боссы 120%), крит +33% (боссы +40%).",
         },
         {
             "|cffff80003: Легендарная сложность|r",
-            "Вы: урон -60%, укл/пар/блок -40, броня -45%, хил -50%, |cff40ff40опыт +120%|r\nПротивники: здоровье x2.96, удар >= 90% (боссы 180%), крит +42% (боссы +50%).",
+            "Вы: урон -60%, укл/пар/блок -40, броня -45%, хил -50%, |cff40ff40опыт в чате +120%|r\nПротивники: здоровье x2.96, удар >= 90% (боссы 180%), крит +42% (боссы +50%).",
         },
         {
             "|cff00ffcc4: Титаническая сложность|r",
-            "Вы: урон -75%, укл/пар/блок -75, броня -65%, хил -80%, |cff40ff40опыт +200%|r\nПротивники: здоровье x3.80, удар >= 118% (боссы 236%), крит +48% (боссы +57.6%).",
+            "Вы: урон -75%, укл/пар/блок -75, броня -65%, хил -80%, |cff40ff40опыт в чате +200%|r\nПротивники: здоровье x3.80, удар >= 118% (боссы 236%), крит +48% (боссы +57.6%).",
         },
     }
+    local function tierDescription(lv)
+        local body = tierTips[lv][2]
+        local ap = rawget(_G, "AttuneParser")
+        if not (ap and ap.isHardmode and ap.GetAttuneInstanceXP) then return body end
+        local xp = ap:GetAttuneInstanceXP(lv, nil, nil, ap.instanceRank)
+        body = body .. string.format("\nПоглощение за убийства x%s, лимит %d в минуту до личных бонусов.",
+            ap.FormatMult(xp.difficulty), xp.cap)
+        if lv == 4 then
+            local r = ap.instanceRank
+            if r then
+                body = body .. string.format("\nСейчас Титан %d. Дополнительно x%s к поглощению и +%d%% к бонусу Paragon.",
+                    r.step, ap.FormatMult(r.absorb), r.paragon)
+            else
+                body = body .. "\nУказан базовый лимит. Ступени Титана I-X добавляют по 15% к нему."
+            end
+        end
+        return body
+    end
     local tierBtns = {}
     for lv = 1, 4 do
         local col = (lv - 1) % 2
@@ -1679,7 +2000,7 @@ function TTP.BuildServerCtrlPanel(parent, mainF)
         local tc = tierRgb[lv]
         local b = MakeBtn(c2, 8 + col * 135, -180 - row * 22, 131, 20, lv .. ": " .. tierNames[lv], "dark", function()
             SC:SetDungeonTier(lv)
-        end, tierTips[lv][1], tierTips[lv][2])
+        end, tierTips[lv][1], function() return tierDescription(lv) end)
         if b.txt and tc then
             b.txt:SetTextColor(tc[1], tc[2], tc[3], 1)
         end
@@ -1810,14 +2131,10 @@ function TTP.BuildServerCtrlPanel(parent, mainF)
         end
         PS.PaintBtn(mythicBtn, SC.dung.mythic and "green" or "dark")
         mythicBtn.txt:SetText("Эпохальный: " .. (SC.dung.mythic and "ВКЛ" or "ВЫКЛ"))
-        local aoeOn
-        if SC.dung.aoeLoot ~= nil then
-            aoeOn = SC.dung.aoeLoot
-        else
-            aoeOn = (type(GetCVar) == "function" and GetCVar("aoeLootEnabled") == "1") or false
-        end
-        PS.PaintBtn(aoeBtn, aoeOn and "green" or "dark")
-        aoeBtn.txt:SetText("Автосбор: " .. (aoeOn and "ВКЛ" or "ВЫКЛ"))
+        local aoeOn = SC.dung.aoeLoot
+        local aoeText = aoeOn == nil and "?" or (aoeOn and "ВКЛ" or "ВЫКЛ")
+        PS.PaintBtn(aoeBtn, (not pendingLoot and aoeOn) and "green" or "dark")
+        aoeBtn.txt:SetText("Автосбор: " .. (pendingLoot and "..." or aoeText))
 
         local mtr = SC.mtr
         local nk = SC.neck
@@ -1838,7 +2155,10 @@ function TTP.BuildServerCtrlPanel(parent, mainF)
         for idx = 1, 3 do
             local p = db.buildPresets[idx]
             local row = buildRows[idx]
-            if p then
+            if p and not ValidPreset(p) then
+                row.lbl:SetText("|cffff8040Сохраните набор #" .. idx .. " заново.|r")
+                PS.PaintBtn(row.app, "gray")
+            elseif p then
                 row.lbl:SetText(string.format("|cff40ff40%s|r\nСпек #%d | Таланты: %d шт. | Ковка: %d + %d",
                     tostring(p.name or ("Набор #" .. idx)), p.specGroup or 1, #(p.pearkSetIds or {}), p.sfV2 or 0, p.sfV4 or 0))
                 PS.PaintBtn(row.app, "green")

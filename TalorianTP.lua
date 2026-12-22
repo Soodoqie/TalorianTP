@@ -1,5 +1,5 @@
 --[[
-    TalorianTP v4.5.3 (WoW Prime)
+    TalorianTP v4.6.0 (WoW Prime)
     Автоматический телепорт и помощник спутника Талориана.
     Полная поддержка кириллицы UTF-8, навигации по госсип-меню WoW Prime,
     модульной настройки блоков UI и глубокой интеграции с AttuneParser.
@@ -26,9 +26,9 @@ TalorianTP.ClampTwoDiffMask = AP.ClampTwoDiffMask
 TalorianTP.IsServerAddonMsg = AP.IsServerAddonMsg
 TalorianTP_DB = TalorianTP_DB or {}
 
-local TALORIAN_VERSION = "4.5.3"
+local TALORIAN_VERSION = "4.6.0"
 TalorianTP.VERSION = TALORIAN_VERSION
-TalorianTP.VERSION_SIG = "Q6ea75aZtDQD7VYbmN7hD8fSIw8tYZanCjuO53Z6c885CP2coVEgtoJPUoe8qSpvr9vBCQe795l6dsOV2wT50_t_Iz8EQa5Z1Vgk53lLsqJwqcOmdq1beSaXgdqmtfV7nwCfRa3IwHqCcjNw5Rvhy-Jaops8g53PgmnCWBDYmcs"
+TalorianTP.VERSION_SIG = "fPYRZDCSvJU2HghCaMehvTz71szIUQCiSEu3vbQPlVmdaDJ3_D3zGkwQFeIGAvetnlaOikjpN_Xg2glKyEpDHziBHHtPMTfiVKrKLKohodwhjF1RI2YA1ixBOsUN_LTv5Rq9kPsrOkTDKvYX15fPHsjCo91wt23oMivUrf1YAMY"
 TalorianTP.GITHUB_URL = "https://github.com/Soodoqie/TalorianTP/releases/latest"
 TalorianTP.RELEASES_URL = TalorianTP.GITHUB_URL
 TalorianTP.TELEGRAM_URL = "https://t.me/sodooqie"
@@ -41,7 +41,8 @@ function TalorianTP.Print(msg)
 end
 local mainUI = nil
 local noticeFrame = nil
-local isTeleporting = false
+local eventFrame = CreateFrame("Frame", "TalorianEventFrame", UIParent)
+local AfterOnce = AP.AfterOnce or AP.After
 local confirmTimer = 0
 local ICON_DIAMOND = "|TInterface\\TargetingFrame\\UI-RaidTargetingIcon_3:14:14:0:0|t"
 local targetPollTimer = 0
@@ -240,7 +241,7 @@ end
 do
     local ttpZaMem = {}
     local ttpZaEpoch = -1
-    local ttpZaFn = nil
+    local ttpZaFn, ttpZaLoaded = nil, nil
 
     local function GetTtpCharKey()
         local nm = (type(UnitName) == "function") and UnitName("player") or nil
@@ -251,6 +252,7 @@ do
     local function SnapshotZoneResult(za)
         if not za or not za.totalPool or za.totalPool <= 0 then return nil end
         local snap = {
+            v = 2,
             t = za.totalPool,
             c = za.completedCount or 0,
             n = za.newCount or 0,
@@ -267,6 +269,10 @@ do
             snap.bd = {}
             for d, b in pairs(za.byDiff) do
                 snap.bd[d] = {
+                    total = b.total or 0,
+                    completed = b.completed or 0,
+                    inProgressCount = b.inProgressCount or 0,
+                    bestProgressPct = b.bestProgressPct or 0,
                     newCount = b.newCount or 0,
                     forgeCount = b.forgeCount or 0,
                     remainStats = b.remainStats or 0,
@@ -282,8 +288,9 @@ do
             zoneId = s.zi,
             totalPool = s.t or 0,
             completedCount = s.c or 0,
-            newCount = s.n or 0,
-            forgeCount = s.f or 0,
+            -- Before version 2 the totals excluded random suffixes.
+            newCount = (s.n or 0) + (s.v and 0 or (s.rn or 0)),
+            forgeCount = (s.f or 0) + (s.v and 0 or (s.rf or 0)),
             randomSuffixNew = s.rn or 0,
             randomSuffixForge = s.rf or 0,
             totalRemainStats = s.rs or 0,
@@ -297,29 +304,29 @@ do
 
     function TalorianTP.GetZoneAnalysisCached(dest, diffId, ap, reqMap, allowSnapshot)
         if not (dest and dest.attune) then return nil end
-        if reqMap and reqMap[dest.attune] then return reqMap[dest.attune] end
         ap = ap or rawget(_G, "AttuneParser")
         if not (ap and ap.GetZoneAnalysis) then return nil end
 
-        local epoch = (ap._zoneEpoch or 0)
-        if ttpZaEpoch ~= epoch or ttpZaFn ~= ap.GetZoneAnalysis then
+        local apReady = ap.IsAttuneReady and ap:IsAttuneReady() or ap.serverAttuneLoaded == true
+        local epoch = ap._zoneEpoch or 0
+        if ttpZaEpoch ~= epoch or ttpZaFn ~= ap.GetZoneAnalysis or ttpZaLoaded ~= apReady then
+            ttpZaLoaded = apReady
             ttpZaMem = {}
             ttpZaEpoch = epoch
             ttpZaFn = ap.GetZoneAnalysis
         end
 
         local exclGreen = (ap.GetSetting ~= nil) and (ap:GetSetting("excludeGreen") == true)
-        local ck = tostring(dest.attune) .. ":" .. tostring(diffId or 0) .. (exclGreen and ":ng" or "")
-        local cached = ttpZaMem[ck]
-        if cached then
-            if reqMap then reqMap[dest.attune] = cached end
-            return cached
-        end
-
-        local apReady = (ap.serverAttuneLoaded == true)
-            or (rawget(_G, "CustomAttuneAbsorbedSet") ~= nil)
-            or (type(ap.serverZoneItems) == "table" and next(ap.serverZoneItems) ~= nil)
-        if allowSnapshot and not apReady and TalorianTP_DB and type(TalorianTP_DB.zoneCache) == "table" then
+        local exclHeavy = (not ap.GetSetting) or ap:GetSetting("excludeHeavyQuests") ~= false
+        -- Previous snapshots were always computed with heavy quests excluded.
+        diffId = tonumber(diffId)
+        if not (diffId and diffId >= 1 and diffId <= 4 and diffId == math.floor(diffId)) then diffId = nil end
+        local known = ap.Data and ap.Data.Zones and ap.Data.Zones[dest.attune]
+        -- reqMap is the caller's output indexed by zone. Only ck identifies a calculation.
+        local ck = tostring(dest.attune) .. ":" .. tostring(diffId or 0)
+            .. (exclGreen and ":ng" or "") .. (exclHeavy and "" or ":quests")
+        local roster = ap.serverZoneItems and ap.serverZoneItems[dest.attune]
+        if allowSnapshot and not apReady and not roster and TalorianTP_DB and type(TalorianTP_DB.zoneCache) == "table" then
             local charBucket = TalorianTP_DB.zoneCache[GetTtpCharKey()]
             local snap = type(charBucket) == "table" and charBucket[ck] or nil
             if snap then
@@ -329,11 +336,18 @@ do
             end
         end
 
-        local za = ap:GetZoneAnalysis(dest.attune, { diffId = diffId, isRaid = dest.isRaid, exp = dest.exp, scope = "hero" })
+        local cached = ttpZaMem[ck]
+        if cached then
+            if reqMap then reqMap[dest.attune] = cached end
+            return cached
+        end
+        if reqMap then reqMap[dest.attune] = nil end
+        local za = ap:GetZoneAnalysis(dest.attune, { diffId = diffId, isRaid = dest.isRaid, exp = dest.exp,
+            scope = "hero", excludeHeavyQuests = exclHeavy, excludeGreen = exclGreen })
         if za then
-            ttpZaMem[ck] = za
+            if known then ttpZaMem[ck] = za end
             if reqMap then reqMap[dest.attune] = za end
-            if apReady and za.totalPool and za.totalPool > 0 and TalorianTP_DB then
+            if known and apReady and za.totalPool and za.totalPool > 0 and TalorianTP_DB then
                 TalorianTP_DB.zoneCache = TalorianTP_DB.zoneCache or {}
                 local cKey = GetTtpCharKey()
                 TalorianTP_DB.zoneCache[cKey] = TalorianTP_DB.zoneCache[cKey] or {}
@@ -353,7 +367,7 @@ function TalorianTP._IsDestNeeded(dest)
     if not za then return true end
     if za.modeAvailable == false then return false end
     if not za.totalPool or za.totalPool == 0 then return true end
-    return ((za.newCount or 0) + (za.forgeCount or 0) + (za.randomSuffixNew or 0) + (za.randomSuffixForge or 0)) > 0
+    return ((za.newCount or 0) + (za.forgeCount or 0)) > 0
 end
 
 local function GetCurrentRaidList()
@@ -409,17 +423,24 @@ local hoveredCardBtn = nil
 local lockedInstances = {}
 TalorianTP._lockedByDiff = {}
 
+local function SameRaidLocks(previous, current)
+    for name, diffs in pairs(current) do
+        local old = previous[name]
+        if not old then return false end
+        for d in pairs(diffs) do if not old[d] then return false end end
+        for d in pairs(old) do if not diffs[d] then return false end end
+    end
+    for name in pairs(previous) do if not current[name] then return false end end
+    return true
+end
 local function RefreshRaidLocks()
-    lockedInstances = {}
-    TalorianTP._lockEpoch = (TalorianTP._lockEpoch or 0) + 1
-    local byDiff = {}
-    TalorianTP._lockedByDiff = byDiff
+    local names, byDiff = {}, {}
     local num = GetNumSavedInstances()
     for i = 1, num do
-        local name, id, reset, difficulty, locked, extended, instanceIDMostSig, isRaid, maxPlayers, difficultyName = GetSavedInstanceInfo(i)
+        local name, _, reset, difficulty, locked, extended, _, isRaid, maxPlayers = GetSavedInstanceInfo(i)
         if name and (locked or extended) and (reset == nil or reset > 0) then
             local nNorm = TalorianTP_Norm(name)
-            lockedInstances[nNorm] = true
+            names[nNorm] = true
             local dMap = byDiff[nNorm]
             if not dMap then dMap = {}; byDiff[nNorm] = dMap end
             local dNum = tonumber(difficulty) or 0
@@ -446,6 +467,9 @@ local function RefreshRaidLocks()
             end
         end
     end
+    if SameRaidLocks(TalorianTP._lockedByDiff, byDiff) then return end
+    lockedInstances, TalorianTP._lockedByDiff = names, byDiff
+    TalorianTP._lockEpoch = (TalorianTP._lockEpoch or 0) + 1
 end
 TalorianTP.RefreshRaidLocks = RefreshRaidLocks
 
@@ -453,7 +477,7 @@ local function IsInstanceLocked(destName, diffId, isRaid, exp, aliases)
     if not destName then return false end
     local dNorm = TalorianTP_Norm(destName)
     local byDiff = TalorianTP._lockedByDiff or {}
-    local useDiff = (diffId ~= nil) and not (isRaid and (exp == "Classic" or exp == "TBC"))
+    local useDiff = (diffId ~= nil) and not (isRaid and (exp == "Classic" or exp == "TBC" or exp == "MoP"))
     local Utf8CharCount = AP.Utf8CharCount
     local function MatchesDiff(lockName)
         if not useDiff then return true end
@@ -566,10 +590,32 @@ function TalorianTP.GetRetinueLiveState()
     return false, nil, nil, nil, nil, nil
 end
 
-function TalorianTP.ScheduleRetinueSync(delaySec)
-    local now = Now()
-    local targetAt = now + (tonumber(delaySec) or 0.55)
+-- Older AttuneParser versions predate the shared busy check.
+NS.IsServerWorkBusy = AP.IsServerWorkBusy or function()
+    return (AP.IsValdrisBusy and AP.IsValdrisBusy(false, 0))
+        or (AP.aucEngine and AP.aucEngine.state ~= "IDLE")
+        or (AP.serverSync and AP.serverSync.ibSplit and AP.serverSync.ibSplit.running)
+end
+
+function NS.ClearRetinueRequest()
     local comp = TalorianTP._comp
+    comp.retReqPendingAt = 0
+    comp.retScheduledSerial, comp.retManual = nil, nil
+    comp.retExpectedKind, comp.retExpectedNear = nil, nil
+end
+
+function TalorianTP.ScheduleRetinueSync(delaySec, kind, expectedNear, manual)
+    if not manual and not kind and TalorianTP_DB.enabled == false then return end
+    local targetAt = Now() + (tonumber(delaySec) or 0.55)
+    local comp = TalorianTP._comp
+    if manual then comp.retManual = true end
+    if (comp.retReqPendingAt or 0) <= 0 or kind then
+        comp.retScheduledSerial = AP.GetReadSerial and AP:GetReadSerial("ACMSG_PRIMERET", "get")
+    end
+    eventFrame:Show()
+    if kind then
+        comp.retExpectedKind, comp.retExpectedNear = kind, expectedNear
+    end
     if (comp.retReqPendingAt or 0) <= 0 or targetAt < comp.retReqPendingAt then
         comp.retReqPendingAt = targetAt
     end
@@ -972,10 +1018,19 @@ function TalorianTP:SetAutoMarkDiamond(on, silent)
     return v
 end
 
+local SummonTalorianIfNeeded
+local manualBufferUntil, manualBufferActive, pendingBuffUntil, pendingBuffReason
+
+local function CancelPendingBuff()
+    pendingBuffUntil, pendingBuffReason = nil, nil
+    if AP.Cancel then AP.Cancel("ttp_buf_autocast") end
+end
+
 function TalorianTP:SetBufferAutoCast(on, silent)
     TalorianTP_DB = TalorianTP_DB or {}
     local v = (on ~= false)
     TalorianTP_DB.bufferAutoCast = v
+    if not v and pendingBuffReason == "mode" then CancelPendingBuff() end
     if mainUI and mainUI.UpdateSettingsUI then
         mainUI:UpdateSettingsUI()
     end
@@ -991,8 +1046,7 @@ end
 local function SendTalBuffPacket()
     local sc = TalorianTP.serverCtrl
     if sc and type(sc.CastTalBuffNow) == "function" then
-        sc:CastTalBuffNow()
-        return true
+        return sc:CastTalBuffNow() ~= false
     end
     if AP and type(AP.SendPrimeMessage) == "function" then
         return AP.SendPrimeMessage("ACMSG_TALORIAN", "buff")
@@ -1007,6 +1061,26 @@ local function SendTalBuffPacket()
         end
     end
     return false
+end
+
+local function FinishSummonBuff()
+    if not pendingBuffUntil then return end
+    local sc = TalorianTP.serverCtrl
+    if not (TalorianTP_DB and TalorianTP_DB.enabled) or TalorianTP.IsCombatLocked()
+        or (sc and sc.tal and sc.tal.loaded and (sc.tal.mask or 0) == 0) then
+        CancelPendingBuff()
+        return
+    end
+    if Now() > pendingBuffUntil then
+        CancelPendingBuff()
+        TalorianTP.Print("Призыв Талориана не подтверждён. Бафф не запрошен.")
+    elseif IsTalorianSummoned() then
+        CancelPendingBuff()
+        if SendTalBuffPacket() then TalorianTP._lastBufferAutoCastAt = Now() end
+    else
+        -- Only recheck local state. Never retry CallCompanion (it toggles).
+        AP.After(0.35, FinishSummonBuff, "ttp_buf_autocast")
+    end
 end
 
 function TalorianTP:TriggerBufferAutoCast(reason, skipSummon)
@@ -1025,36 +1099,36 @@ function TalorianTP:TriggerBufferAutoCast(reason, skipSummon)
         return false, "empty_mask"
     end
     local now = Now()
-    if (now - (TalorianTP._lastBufferAutoCastAt or 0)) < 1.2 then
+    if TalorianTP._lastBufferAutoCastAt and (now - TalorianTP._lastBufferAutoCastAt) < 1.2 then
         return true, "throttled"
     end
-    TalorianTP._lastBufferAutoCastAt = now
-
-    local isSumm = IsTalorianSummoned()
-    if isSumm or reason == "gossip" or skipSummon then
-        SendTalBuffPacket()
+    local isSumm, found = IsTalorianSummoned()
+    if isSumm or reason == "gossip" then
+        CancelPendingBuff()
+        if not SendTalBuffPacket() then return false, "send_failed" end
+        TalorianTP._lastBufferAutoCastAt = now
         if reason ~= "gossip" then
             ShowTalorianNotice("Талориан: |cff40ff40накладываю выбранные баффы!|r")
         end
         return true, "cast"
     end
 
-    -- Talorian is not summoned yet: summon now and send ACMSG_TALORIAN "buff" once he appears
-    SummonTalorianIfNeeded(false)
-    ShowTalorianNotice("Призываю Талориана и |cff40ff40накладываю выбранные баффы...|r")
-    if AP and type(AP.After) == "function" then
-        AP.After(1.8, function()
-            if TalorianTP_DB and TalorianTP_DB.enabled and not TalorianTP.IsCombatLocked() then
-                SendTalBuffPacket()
-            end
-        end, "ttp_buf_autocast")
-    else
-        SendTalBuffPacket()
+    if pendingBuffUntil then return true, "pending" end
+    -- PreClick may already have started the secure summon for this click.
+    local summoning = lastSummonTime > 0 and now - lastSummonTime < 1.2
+    if not found or skipSummon or type(AP.After) ~= "function"
+        or (not summoning and not SummonTalorianIfNeeded(false)) then
+        TalorianTP.Print("Талориан недоступен. Бафф не запрошен.")
+        return false, "summon_failed"
     end
+    pendingBuffUntil = now + 4
+    pendingBuffReason = reason
+    ShowTalorianNotice("Ожидаю призыва Талориана для баффа...")
+    AP.After(1.8, FinishSummonBuff, "ttp_buf_autocast")
     return true, "summon_cast"
 end
 
-local function SummonTalorianIfNeeded(isAuto)
+SummonTalorianIfNeeded = function(isAuto)
     if not (TalorianTP_DB and TalorianTP_DB.enabled) then return false end
     local isSummoned, foundInList, talIdx = IsTalorianSummoned()
     if isSummoned then
@@ -1093,12 +1167,13 @@ local function SummonTalorianIfNeeded(isAuto)
         return false
     end
 
+    local ok, called = pcall(CallCompanion, "CRITTER", talIdx)
+    if not ok or called == false then return false end
     lastSummonTime = now
     comp.lastAnyCallAt = now
     comp.lastCalledAt = now
     comp.lastCalledSpell = 91200
-    pcall(CallCompanion, "CRITTER", talIdx)
-    TalorianTP.ScheduleRetinueSync(0.75)
+    TalorianTP.ScheduleRetinueSync(0.75, 2, true)
     -- Запускаем поллинг разметки после призыва (только разметка, без повторных CallCompanion)
     targetPollTimer = 4.0
     targetPollElapsed = 0
@@ -1146,7 +1221,7 @@ function TalorianTP.SummonKladboshaIfNeeded(isAuto)
     comp.lastCalledAt = now
     comp.lastCalledSpell = 92026
     pcall(CallCompanion, "CRITTER", klIdx)
-    TalorianTP.ScheduleRetinueSync(0.75)
+    TalorianTP.ScheduleRetinueSync(0.75, 3, true)
     return true
 end
 
@@ -1189,7 +1264,7 @@ function TalorianTP.ToggleRetinueCompanion(kind)
     comp.lastAnyCallAt = now
     comp.lastCalledAt = now
     comp.lastCalledSpell = spellId
-    TalorianTP.ScheduleRetinueSync(0.65)
+    TalorianTP.ScheduleRetinueSync(0.65, kind, not wasOut)
     return true
 end
 
@@ -1267,7 +1342,7 @@ local function UpdateSecureBtnMacro(btn)
             TalorianTP._comp.lastCalledSpell = 91200
             TalorianTP._comp.lastAnyCallAt = now
         end
-        TalorianTP.ScheduleRetinueSync(0.75)
+        TalorianTP.ScheduleRetinueSync(0.75, 2, true)
         targetPollTimer = 4.0
         targetPollElapsed = 0
         btn:SetAttribute("macrotext", BuildTalorianSecureMacro(false))
@@ -1561,8 +1636,17 @@ function TalorianTP:ToggleEnabled()
     TalorianTP_DB = TalorianTP_DB or {}
     TalorianTP_DB.enabled = not TalorianTP_DB.enabled
     if not TalorianTP_DB.enabled then
-        targetPollTimer = 0
+        CancelPendingBuff()
+        manualBufferUntil, manualBufferActive = nil, nil
+        targetPollTimer, confirmTimer, TalorianTP._tpConfirmUntil = 0, 0, 0
+        local comp = TalorianTP._comp
+        comp.zoneFollowupSyncAt, comp.wasMounted = 0, nil
+        if not comp.retManual and not comp.retExpectedKind then
+            NS.ClearRetinueRequest()
+            eventFrame:Hide()
+        end
     else
+        eventFrame:Show()
         SummonTalorianIfNeeded()
         targetPollTimer = 4.0
         targetPollElapsed = 0
@@ -1587,6 +1671,8 @@ function TalorianTP_SetTarget(destName)
 
     TalorianTP_DB.targetRaid = destName
     TalorianTP_DB.mode = "teleport"
+    manualBufferUntil, manualBufferActive = nil, nil
+    CancelPendingBuff()
     if mainUI and mainUI.UpdateModeHighlight then
         mainUI:UpdateModeHighlight()
     elseif mainUI and mainUI.UpdateHeaderTarget then
@@ -1612,6 +1698,8 @@ end
 
 function TalorianTP_SetMode(modeId)
     if not modeId or modeId == "" then return end
+    manualBufferUntil, manualBufferActive = nil, nil
+    if modeId ~= "buffer" then CancelPendingBuff() end
     TalorianTP_DB.mode = modeId
     if mainUI and mainUI.UpdateModeHighlight then
         mainUI:UpdateModeHighlight()
@@ -1624,13 +1712,15 @@ function TalorianTP_SetMode(modeId)
     end
 
     local shiftHeld = (type(IsShiftKeyDown) == "function" and IsShiftKeyDown()) and true or false
-    if modeId == "buffer" and TalorianTP_DB.bufferAutoCast ~= false and not shiftHeld then
+    if modeId == "buffer" and shiftHeld then
+        CancelPendingBuff()
+        manualBufferUntil = Now() + 10
+    elseif modeId == "buffer" and TalorianTP_DB.bufferAutoCast ~= false then
         local ok, why = TalorianTP:TriggerBufferAutoCast("mode")
         if ok then
             CheckAndMarkTalorian(false)
             return
-        elseif why == "empty_mask" then
-            NotifyAndStartTargetPoll()
+        elseif why ~= "empty_mask" then
             return
         end
     end
@@ -1660,9 +1750,14 @@ function TalorianTP_SetDungeonDiff(diffId)
     if mainUI and mainUI.RefreshButtons then mainUI:RefreshButtons() end
 end
 
+local lastResetAt
 function TalorianTP_ResetAllCD()
-    SendChatMessage(".in un all", "SAY")
+    if lastResetAt and Now() - lastResetAt < 1 then return false end
+    local ok, sent = pcall(SendChatMessage, ".in un all", "SAY")
+    if not ok or sent == false then return false end
+    lastResetAt = Now()
     TalorianTP.Print("Запрос сброса всех КД отправлен (.in un all).")
+    return true
 end
 
 ---------------------------------------------------------------------------
@@ -1777,8 +1872,12 @@ local function ProcessGossip()
     local mode = TalorianTP_DB.mode or "teleport"
 
     if mode == "buffer" then
+        if manualBufferActive then return end -- leave subsequent picker pages to the player
         local shiftHeld = (type(IsShiftKeyDown) == "function" and IsShiftKeyDown()) and true or false
-        if TalorianTP_DB.bufferAutoCast ~= false and not shiftHeld then
+        local manual = shiftHeld or (manualBufferUntil and nowG <= manualBufferUntil)
+        manualBufferUntil = nil
+        if manual then CancelPendingBuff() end
+        if TalorianTP_DB.bufferAutoCast ~= false and not manual then
             local ok, why = TalorianTP:TriggerBufferAutoCast("gossip")
             if ok then
                 if type(CloseGossip) == "function" then
@@ -1792,7 +1891,11 @@ local function ProcessGossip()
         for i = 1, count, 2 do
             local text = select(i, GetGossipOptions())
             local n = TalorianTP_Norm(text)
-            if n:find("баф") then SelectGossipOption((i + 1) / 2); return end
+            if n:find("баф") then
+                manualBufferActive = manual
+                SelectGossipOption((i + 1) / 2)
+                return
+            end
         end
         return
     elseif mode == "bank" then
@@ -1847,11 +1950,12 @@ local function ProcessGossip()
     for i = 1, count, 2 do
         local text = select(i, GetGossipOptions())
         if text and IsMatch(text, targetDest, destInfo and destInfo.aliases) then
-            isTeleporting = true
             TalorianTP._tpConfirmUntil = nowG + 2.5
             confirmTimer = 0
             SelectGossipOption((i + 1) / 2)
-            AutoAcceptPopup()
+            if (TalorianTP._tpConfirmUntil or 0) > 0 and AutoAcceptPopup() then
+                TalorianTP._tpConfirmUntil = 0
+            end
             return
         end
     end
@@ -1985,7 +2089,11 @@ local function ShowDestTooltip(btn)
     local za = nil
 
     if ap and ap.GetZoneAnalysis and data.attune then
-        if ap.RequestZoneSync then ap:RequestZoneSync(data.attune) end
+        if ap.ScheduleTooltipRead then
+            ap:ScheduleTooltipRead(GameTooltip, "zone", data.attune)
+        elseif ap.RequestZoneSync then
+            ap:RequestZoneSync(data.attune)
+        end
         za = TalorianTP.GetZoneAnalysisCached(data, curDiff, ap, nil, true)
     end
 
@@ -2089,7 +2197,7 @@ local function ShowDestTooltip(btn)
 
             if (za.randomSuffixNew or 0) + (za.randomSuffixForge or 0) > 0 then
                 GameTooltip:AddDoubleLine(
-                    "  С суффиксом",
+                    "  Из них с суффиксом",
                     string.format("|cffcbd5e1новых %d, ковка %d|r", za.randomSuffixNew or 0, za.randomSuffixForge or 0),
                     0.72, 0.76, 0.82, 1, 1, 1
                 )
@@ -3381,7 +3489,7 @@ function UI.UpdateRaidDiffCounts(f, ap, selDest, preList, preZaMap)
                 if za.isSingleDiff then
                     local singleDiffSlot = (za.zoneId == 3457 or za.zoneId == 3805) and 1 or 2
                     if dId == singleDiffSlot then
-                        rem = (za.newCount or 0) + (za.forgeCount or 0) + (za.randomSuffixNew or 0) + (za.randomSuffixForge or 0)
+                        rem = (za.newCount or 0) + (za.forgeCount or 0)
                         st = za.totalRemainStats or 0
                     end
                 elseif dId <= (za.maxDiffs or 1) then
@@ -3404,7 +3512,7 @@ function UI.UpdateRaidDiffCounts(f, ap, selDest, preList, preZaMap)
             if selZa.isSingleDiff then
                 local singleDiffSlot = (selZa.zoneId == 3457 or selZa.zoneId == 3805) and 1 or 2
                 if dId == singleDiffSlot then
-                    selRem = (selZa.newCount or 0) + (selZa.forgeCount or 0) + (selZa.randomSuffixNew or 0) + (selZa.randomSuffixForge or 0)
+                    selRem = (selZa.newCount or 0) + (selZa.forgeCount or 0)
                     selStats = selZa.totalRemainStats or 0
                     btn.txt:SetText(string.format("%s (%d)", btn.baseLabel, selRem))
                 else
@@ -4047,10 +4155,9 @@ function UI.RenderDestCardProgress(btn, data, curD, showCardProg, ap, zaCache)
     local remStats = za.totalRemainStats or 0
     local nNew = za.newCount or 0
     local nForge = za.forgeCount or 0
-    local nRand = (za.randomSuffixNew or 0) + (za.randomSuffixForge or 0)
     local doneCnt = za.completedCount or 0
     local donePct = math.floor((doneCnt / za.totalPool) * 100 + 0.5)
-    local absCnt = math.max(doneCnt, math.min(za.totalPool, doneCnt + nForge + (za.randomSuffixForge or 0)))
+    local absCnt = math.max(doneCnt, math.min(za.totalPool, doneCnt + nForge))
     local absPct = math.floor((absCnt / za.totalPool) * 100 + 0.5)
     local pCol = (donePct >= 100) and "|cff4ade80"
         or (donePct >= 75 and "|cffa3e635"
@@ -4061,7 +4168,7 @@ function UI.RenderDestCardProgress(btn, data, curD, showCardProg, ap, zaCache)
     UI.UpdateProgressBarWidget(btn, donePct, absPct)
 
     btn.badge:SetTextColor(1, 1, 1, 1)
-    if nNew == 0 and nForge == 0 and nRand == 0 then
+    if nNew == 0 and nForge == 0 then
         btn.badge:SetText(string.format("|cff4ade80%d / %d|r", doneCnt, za.totalPool))
         if btn.statBadge then btn.statBadge:SetText("|cff4ade80Готово 100%|r") end
         return
@@ -4071,10 +4178,8 @@ function UI.RenderDestCardProgress(btn, data, curD, showCardProg, ap, zaCache)
         btn.badge:SetText(string.format("|cff4ade80+%d нов.|r  |cfffbbf24%d ков.|r", nNew, nForge))
     elseif nNew > 0 then
         btn.badge:SetText(string.format("|cff4ade80+%d новых|r", nNew))
-    elseif nForge > 0 then
-        btn.badge:SetText(string.format("|cfffbbf24%d ковки|r", nForge))
     else
-        btn.badge:SetText(string.format("|cff94a3b8*%d суфф.|r", nRand))
+        btn.badge:SetText(string.format("|cfffbbf24%d ковки|r", nForge))
     end
     if btn.statBadge then
         if remStats >= 1000 then
@@ -4354,7 +4459,7 @@ function UI.AttachLayoutAndRefresh(f)
                 if qBtn.progBg and za and za.totalPool and za.totalPool > 0 and za.modeAvailable ~= false then
                     local qDone = za.completedCount or 0
                     local pct = math.floor((qDone / za.totalPool) * 100 + 0.5)
-                    local qAbs = math.max(qDone, math.min(za.totalPool, qDone + (za.forgeCount or 0) + (za.randomSuffixForge or 0)))
+                    local qAbs = math.max(qDone, math.min(za.totalPool, qDone + (za.forgeCount or 0)))
                     UI.UpdateProgressBarWidget(qBtn, pct, math.floor((qAbs / za.totalPool) * 100 + 0.5))
                 elseif qBtn.progBg then
                     qBtn.progBg:Hide()
@@ -4506,8 +4611,8 @@ local function InitTalorianUI()
     f:SetScript("OnShow", function(self)
         SummonTalorianIfNeeded(true)
         local sc = TalorianTP.serverCtrl
-        if sc and type(sc.RequestAllStates) == "function"
-           and ((not sc.gv or not sc.gv.loaded) or (not sc.dung or not sc.dung.tierLoaded)) then
+        -- RequestAllStates checks each state independently and paces retries.
+        if sc and type(sc.RequestAllStates) == "function" then
             sc:RequestAllStates(false)
         end
         if self._skipNextShowRefresh then
@@ -4731,7 +4836,7 @@ local function CreateMinimapButton()
     end
     local btn = CreateFrame("Button", "TalorianMinimapButton", Minimap)
     btn:SetSize(31, 31)
-    btn:SetFrameStrata("HIGH")
+    -- Inherit the map's stratum so ordinary panels can cover the icon.
     btn:SetFrameLevel((Minimap:GetFrameLevel() or 1) + 8)
     btn:EnableMouse(true)
     btn:SetMovable(true)
@@ -4850,7 +4955,6 @@ end
 ---------------------------------------------------------------------------
 -- Главный фрейм событий и запуск
 ---------------------------------------------------------------------------
-local eventFrame = CreateFrame("Frame", "TalorianEventFrame", UIParent)
 eventFrame:RegisterEvent("ADDON_LOADED")
 eventFrame:RegisterEvent("PLAYER_LOGIN")
 eventFrame:RegisterEvent("PLAYER_TARGET_CHANGED")
@@ -4867,7 +4971,6 @@ eventFrame:RegisterEvent("UPDATE_BINDINGS")
 eventFrame:RegisterEvent("PLAYER_ENTERING_WORLD")
 eventFrame:RegisterEvent("ZONE_CHANGED_NEW_AREA")
 eventFrame:RegisterEvent("UPDATE_INSTANCE_INFO")
-eventFrame:RegisterEvent("CHAT_MSG_ADDON")
 eventFrame:RegisterEvent("UPDATE_MOUSEOVER_UNIT")
 eventFrame:RegisterEvent("COMPANION_UPDATE")
 eventFrame:RegisterEvent("COMPANION_LEARNED")
@@ -4892,25 +4995,18 @@ local function EnsureAttuneParserBridge()
             if _G.TalorianAnalysisFrame and _G.TalorianAnalysisFrame:IsShown() and TalorianTP_RefreshAnalysisLive then
                 TalorianTP_RefreshAnalysisLive()
             end
-            if _G.TalorianTopFrame and _G.TalorianTopFrame:IsShown() and TalorianTP_RefreshTopLive then
-                TalorianTP_RefreshTopLive()
+        end
+        local function OnTopMetaUpdate()
+            if _G.TalorianTopFrame and _G.TalorianTopFrame:IsShown() then
+                AfterOnce(0.12, TalorianTP_RefreshTopLive, "ttp_top_refresh")
             end
         end
         local function OnParserUpdate()
             InvalidateOwnedZoneCache()
-            if ap.After then
-                ap.After(0.15, DoUiRefresh, "ttp_ui_refresh")
-            else
-                DoUiRefresh()
-            end
-        end
-        local function OnTopMetaUpdate()
-            if _G.TalorianTopFrame and _G.TalorianTopFrame:IsShown() and TalorianTP_RefreshTopLive then
-                if ap.After then
-                    ap.After(0.12, TalorianTP_RefreshTopLive, "ttp_top_refresh")
-                else
-                    TalorianTP_RefreshTopLive()
-                end
+            OnTopMetaUpdate()
+            if (mainUI and mainUI:IsVisible()) or (hoveredCardBtn and hoveredCardBtn:IsVisible())
+                or (_G.TalorianAnalysisFrame and _G.TalorianAnalysisFrame:IsShown()) then
+                AfterOnce(0.15, DoUiRefresh, "ttp_ui_refresh")
             end
         end
         ap:RegisterCallback("ATTUNE_UPDATED", OnParserUpdate)
@@ -4974,6 +5070,7 @@ local function EnsureAttuneParserBridge()
         ap._talorianPrioSynced = true
         -- Sync only the active target destination after login sync settles; other zones load lazily on hover/browse
         ap.After(6.0, function()
+            if TalorianTP_DB and TalorianTP_DB.enabled == false then return end
             local cur = FindDestByName(TalorianTP_DB and TalorianTP_DB.targetRaid)
             if cur and cur.attune and not (ap.serverZoneItems and ap.serverZoneItems[cur.attune]) then
                 ap:RequestZoneSync(cur.attune)
@@ -5029,7 +5126,21 @@ function TalorianTP._RefreshPrimeHub()
     end
 end
 
-eventFrame:SetScript("OnEvent", function(self, event, arg1, arg2, arg3, arg4)
+local function RefreshCompanions()
+    if not TalorianTP_DB.enabled then return end
+    local isSumm, foundPet = IsTalorianSummoned()
+    if not foundPet then
+        targetPollTimer = 0
+        if mainUI and mainUI:IsVisible() and mainUI.UpdateStatusNote then
+            mainUI:UpdateStatusNote()
+        end
+    elseif isSumm then
+        CheckAndMarkTalorian(false)
+    end
+    UpdateAllSecureButtonsMacro()
+end
+
+eventFrame:SetScript("OnEvent", function(self, event, arg1)
     if event == "ADDON_LOADED" and arg1 == "AttuneParser" then
         pcall(EnsureAttuneParserBridge)
     elseif event == "ADDON_LOADED" and arg1 == "PrimeHub" then
@@ -5037,6 +5148,7 @@ eventFrame:SetScript("OnEvent", function(self, event, arg1, arg2, arg3, arg4)
     elseif event == "ADDON_LOADED" and arg1 == "TalorianTP" then
         TalorianTP_DB = TalorianTP_DB or {}
         if TalorianTP_DB.enabled == nil then TalorianTP_DB.enabled = true end
+        if TalorianTP_DB.enabled then eventFrame:Show() else eventFrame:Hide() end
         if not TalorianTP_DB.targetRaid then TalorianTP_DB.targetRaid = "Цитадель Ледяной Короны" end
         if not TalorianTP_DB.mode then TalorianTP_DB.mode = "teleport" end
         if not TalorianTP_DB.raidDiff then TalorianTP_DB.raidDiff = 4 end -- 25 гер по умолчанию
@@ -5102,6 +5214,8 @@ eventFrame:SetScript("OnEvent", function(self, event, arg1, arg2, arg3, arg4)
     elseif event == "UPDATE_BINDINGS" then
         RefreshTalorianOverrideBinding()
     elseif event == "PLAYER_REGEN_DISABLED" then
+        CancelPendingBuff()
+        manualBufferUntil, manualBufferActive = nil, nil
         -- В бою убираем TalorianMainFrame из UISpecialFrames, чтобы ESC не вызывал ADDON_ACTION_BLOCKED на защищённых кнопках
         if type(_G.UISpecialFrames) == "table" then
             for idx = #_G.UISpecialFrames, 1, -1 do
@@ -5163,18 +5277,24 @@ eventFrame:SetScript("OnEvent", function(self, event, arg1, arg2, arg3, arg4)
     elseif event == "MERCHANT_SHOW" then
         CheckAndMarkTalorian(false)
     elseif event == "GOSSIP_CLOSED" then
+        manualBufferActive = nil
         TalorianTP._gossipHops = 0
         TalorianTP._gossipSeen = {}
     elseif event == "GOSSIP_CONFIRM" then
         local nowC = Now()
-        if (isTeleporting or nowC <= (TalorianTP._tpConfirmUntil or 0)) and AutoAcceptPopup() then
-            isTeleporting = false
+        local deadline = TalorianTP._tpConfirmUntil or 0
+        if deadline > 0 and (nowC > deadline or AutoAcceptPopup()) then
             TalorianTP._tpConfirmUntil = 0
             confirmTimer = 0
         end
     elseif event == "PLAYER_ENTERING_WORLD" or event == "ZONE_CHANGED_NEW_AREA" then
         pcall(EnsureAttuneParserBridge)
-        if (event == "ZONE_CHANGED_NEW_AREA" or not rawget(_G, "AttuneParser")) and type(RequestRaidInfo) == "function" then
+        local ap = rawget(_G, "AttuneParser")
+        if event == "ZONE_CHANGED_NEW_AREA" and ap and ap.RequestRaidInfoSync
+            and not (TalorianTP_DB and TalorianTP_DB.enabled == false) then
+            ap:RequestRaidInfoSync(15)
+        elseif (event == "ZONE_CHANGED_NEW_AREA" or not ap) and type(RequestRaidInfo) == "function"
+            and not (TalorianTP_DB and TalorianTP_DB.enabled == false) then
             local nowR = Now()
             if (nowR - (TalorianTP._lastRaidInfoReqAt or 0)) >= 15 then
                 TalorianTP._lastRaidInfoReqAt = nowR
@@ -5191,7 +5311,7 @@ eventFrame:SetScript("OnEvent", function(self, event, arg1, arg2, arg3, arg4)
         if event == "PLAYER_ENTERING_WORLD" then
             TalorianTP._didInitialPew = true
         end
-        if not isInitialPew then
+        if not isInitialPew and TalorianTP_DB.enabled then
             TalorianTP._comp.zoneFollowupSyncAt = now + 2.25
             TalorianTP.ScheduleRetinueSync(0.65)
         end
@@ -5211,7 +5331,8 @@ eventFrame:SetScript("OnEvent", function(self, event, arg1, arg2, arg3, arg4)
         end
     elseif event == "UPDATE_INSTANCE_INFO" then
         RefreshRaidLocks()
-        if mainUI and mainUI:IsVisible() and mainUI.RefreshButtons then
+        -- AttuneParser already schedules the visible UI via ATTUNE_UPDATED.
+        if not AP._talorianCallbacksDone and mainUI and mainUI:IsVisible() and mainUI.RefreshButtons then
             mainUI:RefreshButtons()
         end
     elseif event == "BAG_UPDATE" or event == "BANKFRAME_OPENED" or event == "PLAYER_EQUIPMENT_CHANGED" then
@@ -5221,136 +5342,108 @@ eventFrame:SetScript("OnEvent", function(self, event, arg1, arg2, arg3, arg4)
         TalorianTP._comp.critterCache = nil
         TalorianTP._comp.combatDeferUntil = math.max(TalorianTP._comp.combatDeferUntil or 0, now + 2.0)
         TalorianTP.ScheduleRetinueSync(0.55)
-        if TalorianTP_DB and TalorianTP_DB.enabled then
-            local isSumm, foundPet = IsTalorianSummoned()
-            if not foundPet then
-                targetPollTimer = 0
-                if mainUI and mainUI:IsVisible() and mainUI.UpdateStatusNote then
-                    mainUI:UpdateStatusNote()
-                end
-            elseif isSumm then
-                CheckAndMarkTalorian(false)
-            end
-            UpdateAllSecureButtonsMacro()
+        if TalorianTP_DB.enabled then AfterOnce(0, RefreshCompanions, "ttp_companions") end
+        -- AttuneParser owns COMPANION_UPDATE / LEARNED notifications.
+        if event == "UNIT_PET" then
+            if AP.ScheduleTalorianBridgeUpdate then AP.ScheduleTalorianBridgeUpdate()
+            else AP:Fire("TALORIAN_BRIDGE_UPDATED", AP._talorianBridge) end
         end
-        local ap = rawget(_G, "AttuneParser")
-        if ap and ap.Fire then ap:Fire("TALORIAN_BRIDGE_UPDATED") end
     end
 end)
 
-local periodicSummonTimer = 0
-local onUpdIdleAcc = 0
+local function ProcessRetinueRequest(comp, now)
+    local observed = AP.GetReadSerial and AP:GetReadSerial("ACMSG_PRIMERET", "get")
+    if not comp.retExpectedKind and observed and comp.retScheduledSerial and observed > comp.retScheduledSerial then
+        NS.ClearRetinueRequest()
+        return
+    end
+
+    local sc = TalorianTP.serverCtrl
+    local lastRef = math.max(comp.retLastReqAt or 0, (sc and sc.ret and sc.ret.lastRecvAt) or 0)
+    if comp.retExpectedKind and AP.GetLastReadAt then
+        lastRef = math.max(lastRef, AP:GetLastReadAt("ACMSG_PRIMERET", "get") or 0)
+    end
+    local lastWhisp = tonumber(AP._lastAddonWhispAt) or 0
+    local holdUntil = tonumber(AP._whisperHoldUntil) or 0
+    if now - lastRef < 2.5 then
+        comp.retReqPendingAt = lastRef + 2.55
+    elseif now < holdUntil then
+        comp.retReqPendingAt = holdUntil + 0.06
+    elseif now - lastWhisp < 0.36 then
+        comp.retReqPendingAt = lastWhisp + 0.38
+    elseif NS.IsServerWorkBusy() then
+        comp.retReqPendingAt = now + 0.50
+    else
+        NS.ClearRetinueRequest()
+        if AP.SendServerWhisp("ACMSG_PRIMERET", "get") ~= false then comp.retLastReqAt = now end
+    end
+end
+
+local function CheckMount(comp, now)
+    local mounted = type(IsMounted) == "function" and IsMounted() or false
+    if comp.wasMounted and not mounted then
+        comp.combatDeferUntil = math.max(comp.combatDeferUntil or 0, now + 1.8)
+        TalorianTP.ScheduleRetinueSync(0.65)
+    end
+    comp.wasMounted = mounted
+end
+
+local periodicSummonTimer, mountTimer = 0, 0
 eventFrame:SetScript("OnUpdate", function(self, elapsed)
     local comp = TalorianTP._comp
-    local hasFastWork = isTeleporting or ((TalorianTP._tpConfirmUntil or 0) > 0) or (targetPollTimer > 0)
-        or (comp and ((comp.retReqPendingAt or 0) > 0 or (comp.zoneFollowupSyncAt or 0) > 0))
-    if not hasFastWork then
-        onUpdIdleAcc = onUpdIdleAcc + (elapsed or 0)
-        if onUpdIdleAcc < 0.25 then return end
-        elapsed = onUpdIdleAcc
-        onUpdIdleAcc = 0
-    else
-        onUpdIdleAcc = 0
+    local enabled = TalorianTP_DB.enabled
+    if enabled then
+        mountTimer = mountTimer + elapsed
+        periodicSummonTimer = periodicSummonTimer + elapsed
     end
-    local nowU = Now()
-    if isTeleporting or nowU <= (TalorianTP._tpConfirmUntil or 0) then
-        if (TalorianTP._tpConfirmUntil or 0) > 0 and nowU > TalorianTP._tpConfirmUntil then
-            isTeleporting = false
+    local pending = comp.retReqPendingAt or 0
+    local deadline = TalorianTP._tpConfirmUntil or 0
+    if pending <= 0 and not enabled then
+        self:Hide()
+        return
+    end
+    if pending <= 0 and deadline <= 0 and targetPollTimer <= 0 and mountTimer < 0.25
+        and periodicSummonTimer < 2.5 then return end
+
+    local now = Now()
+    if enabled and deadline > 0 then
+        confirmTimer = confirmTimer + elapsed
+        if now > deadline or (confirmTimer >= 0.05 and AutoAcceptPopup()) then
             TalorianTP._tpConfirmUntil = 0
-            confirmTimer = 0
-        else
-            confirmTimer = confirmTimer + elapsed
-            if confirmTimer > 0.05 then
-                confirmTimer = 0
-                if AutoAcceptPopup() then
-                    isTeleporting = false
-                    TalorianTP._tpConfirmUntil = 0
-                end
-            end
+        end
+        if confirmTimer >= 0.05 then confirmTimer = 0 end
+    end
+    -- Merge a dismount or zone follow-up into the pending read before dispatch.
+    local due = pending > 0 and now >= pending
+    if enabled and (mountTimer >= 0.25 or due) then
+        mountTimer = 0
+        CheckMount(comp, now)
+    end
+    if enabled and (comp.zoneFollowupSyncAt or 0) > 0 and now >= comp.zoneFollowupSyncAt then
+        comp.zoneFollowupSyncAt = 0
+        local sc = TalorianTP.serverCtrl
+        local ret = sc and sc.ret
+        if not (ret and ret.loaded and ret.lastRecvAt and now - ret.lastRecvAt < 4.5) then
+            TalorianTP.ScheduleRetinueSync(0.05)
         end
     end
 
-    if comp then
-        local isMnt = (type(IsMounted) == "function" and IsMounted()) and true or false
-        if comp.wasMounted and not isMnt then
-            comp.combatDeferUntil = math.max(comp.combatDeferUntil or 0, nowU + 1.8)
-            if TalorianTP.ScheduleRetinueSync then TalorianTP.ScheduleRetinueSync(0.65) end
-        end
-        comp.wasMounted = isMnt
-        if (comp.zoneFollowupSyncAt or 0) > 0 and nowU >= comp.zoneFollowupSyncAt then
-            comp.zoneFollowupSyncAt = 0
-            local sc = TalorianTP.serverCtrl
-            local freshRet = sc and sc.ret and sc.ret.loaded and sc.ret.lastRecvAt and (nowU - sc.ret.lastRecvAt) < 4.5
-            if not freshRet and TalorianTP.ScheduleRetinueSync then
-                TalorianTP.ScheduleRetinueSync(0.05)
-            end
-        end
-        if (comp.retReqPendingAt or 0) > 0 and nowU >= comp.retReqPendingAt then
-            local sc = TalorianTP.serverCtrl
-            local lastRecv = (sc and sc.ret and sc.ret.lastRecvAt) or 0
-            local lastRef = math.max(comp.retLastReqAt or 0, lastRecv)
-            local sinceLast = nowU - lastRef
-            local ap = rawget(_G, "AttuneParser")
-            local lastWhisp = (type(ap) == "table" and tonumber(ap._lastAddonWhispAt)) or 0
-            local holdUntil = (type(ap) == "table" and tonumber(ap._whisperHoldUntil)) or 0
-            local apBusy = (type(ap) == "table") and (
-                (type(ap.IsValdrisBusy) == "function" and ap.IsValdrisBusy(false, 0))
-                or (ap.aucEngine and ap.aucEngine.state ~= "IDLE")
-                or (ap.serverSync and ap.serverSync.ibSplit and ap.serverSync.ibSplit.running)
-            )
-            if sinceLast < 2.5 then
-                comp.retReqPendingAt = lastRef + 2.55
-            elseif apBusy then
-                comp.retReqPendingAt = nowU + 0.50
-            elseif nowU < holdUntil then
-                comp.retReqPendingAt = holdUntil + 0.06
-            elseif (nowU - lastWhisp) < 0.36 then
-                comp.retReqPendingAt = lastWhisp + 0.38
-            else
-                comp.retReqPendingAt = 0
-                if type(ap) == "table" and type(ap.SendServerWhisp) == "function" then
-                    comp.retLastReqAt = nowU
-                    ap.SendServerWhisp("ACMSG_PRIMERET", "get")
-                elseif type(SendAddonMessage) == "function" and type(UnitName) == "function" then
-                    local me = UnitName("player")
-                    if me and me ~= "" then
-                        comp.retLastReqAt = nowU
-                        if type(ap) == "table" then ap._lastAddonWhispAt = nowU end
-                        pcall(SendAddonMessage, "ACMSG_PRIMERET", "get", "WHISPER", me)
-                    end
-                end
-            end
-        end
-    end
-
+    if due then ProcessRetinueRequest(comp, now) end
+    if not enabled then return end
     if targetPollTimer > 0 then
+        targetPollTimer = math.max(0, targetPollTimer - elapsed)
         targetPollElapsed = targetPollElapsed + elapsed
         if targetPollElapsed >= 0.1 then
             targetPollElapsed = 0
-            if CheckAndMarkTalorian(true) then
-                targetPollTimer = 0
-            else
-                targetPollTimer = targetPollTimer - 0.1
-            end
+            if CheckAndMarkTalorian(true) then targetPollTimer = 0 end
         end
     end
 
-    -- Периодическая безопасная проверка спутников (Талориан и Сборщик/Кладбоша) раз в 2.5 сек
-    periodicSummonTimer = periodicSummonTimer + elapsed
     if periodicSummonTimer >= 2.5 then
         periodicSummonTimer = 0
-        if TalorianTP_DB and TalorianTP_DB.enabled and not TalorianTP.IsInCombat() then
-            local isSumm, foundPet = IsTalorianSummoned()
-            if not foundPet then
-                targetPollTimer = 0
-            elseif not isSumm then
-                SummonTalorianIfNeeded(true)
-            else
-                CheckAndMarkTalorian(false)
-            end
-            if TalorianTP.SummonKladboshaIfNeeded then
-                TalorianTP.SummonKladboshaIfNeeded(true)
-            end
+        if not TalorianTP.IsInCombat() then
+            SummonTalorianIfNeeded(true)
+            TalorianTP.SummonKladboshaIfNeeded(true)
         end
     end
 end)

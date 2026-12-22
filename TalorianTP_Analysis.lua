@@ -81,9 +81,9 @@ local function UpdateItemForgeCache(itemId, tierNum, isAbs, pct, hasForgeLine, a
     if not itemId then return end
     local prev = itemForgeCache[itemId]
     local prevTier = prev and prev.tier or 1
-    local prevAbsTier = prev and prev.absTier or 1
+    local prevAbsTier = prev and prev.absTier or 0
     local newTier = math.max(tierNum or 1, prevTier)
-    local newAbsTier = math.max(absorbedTier or tierNum or 1, prevAbsTier)
+    local newAbsTier = math.max(absorbedTier or 0, prevAbsTier)
     local newAbs = (isAbs and true) or (prev and prev.isAbs) or false
     local newPct = math.max(pct or 0, prev and prev.pct or 0)
     local newHf = (hasForgeLine and true) or (prev and prev.hasForgeLine) or false
@@ -109,11 +109,12 @@ end
 -- Быстрый неблокирующий сбор данных поглощенных и кованых предметов через AttuneParser
 local lastScanKey = nil
 function TalorianTP_ScanAbsorbedItems(force)
+    if AP.IsAttuneReady then AP:IsAttuneReady() end
     local curScanKey = tostring(AP and AP._ownedEpoch or 0) .. ":" .. tostring(AP and AP._dataEpoch or 0) .. ":" .. tostring(TalorianTP and TalorianTP._ownedRev or 0)
-    if not force and lastScanKey == curScanKey and parsedData.total > 0 then
+    if not force and lastScanKey == curScanKey then
         return parsedData
     end
-    lastScanKey = curScanKey
+    lastScanKey = nil
     itemForgeCache = {}
     parsedData = {
         total = 0,
@@ -127,13 +128,14 @@ function TalorianTP_ScanAbsorbedItems(force)
     }
 
     local recordsByItem = {}
+    local waitingForItem = false
     local tierPct = AP.TIER_PCT or { [0] = 20, [1] = 30, [2] = 50, [3] = 90 }
 
     local function uiTierFromServer(doneTier)
-        if doneTier == 3 then return 4, "Титанический", "00ffff", tierPct[3] or 90, true
-        elseif doneTier == 2 then return 3, "Легендарный", "ff8000", tierPct[2] or 50, false
-        elseif doneTier == 1 then return 2, "Эпический", "a335ee", tierPct[1] or 30, false
-        else return 1, "Без ковки", "ffffff", tierPct[0] or 20, false end
+        if doneTier == 3 then return 4, "Титанический", "00ffff"
+        elseif doneTier == 2 then return 3, "Легендарный", "ff8000"
+        elseif doneTier == 1 then return 2, "Эпический", "a335ee"
+        else return 1, "Без ковки", "ffffff" end
     end
 
     local function upsertRecord(itemId, link, inBagOrGear, srvInstTier)
@@ -160,8 +162,9 @@ function TalorianTP_ScanAbsorbedItems(force)
         end
 
         local iName, _, iQual, iIlvl, iReqLvl, _, _, _, iEquip, iTex = GetItemInfo(itemId)
-        local equipLoc = (recMeta and recMeta.inv and recMeta.inv ~= "") or (iEquip and iEquip ~= "")
+        local equipLoc = (recMeta and (tonumber(recMeta.inv) or 0) > 0) or (iEquip and iEquip ~= "")
         if not equipLoc and doneTier < 0 then
+            if not iName and (heldTier or 0) > 0 then waitingForItem = true end
             return
         end
         if recMeta and recMeta.noAttune then return end
@@ -173,18 +176,12 @@ function TalorianTP_ScanAbsorbedItems(force)
             end
         end
 
-        local effDone = math.max(doneTier, heldTier or -1)
-        local uiTier, tierName, tierCol, srvPct, isDoneMax = uiTierFromServer(math.max(0, effDone))
-        if doneTier < 0 then
-            if heldTier and heldTier > 0 then
-                uiTier, tierName, tierCol = uiTierFromServer(heldTier)
-            else
-                uiTier, tierName, tierCol = 1, "Без ковки", "ffffff"
-            end
-            isDoneMax = false
-        elseif srvPct > effPct then
-            effPct = srvPct
-        end
+        -- A higher forge in a bag is a candidate for absorption, not proof
+        -- that the account has already completed that tier.
+        local uiTier, tierName, tierCol = uiTierFromServer(math.max(0, doneTier, heldTier or -1))
+        local absorbedTier = math.max(0, doneTier + 1)
+        local isDoneMax = doneTier >= 3
+        if doneTier >= 0 then effPct = math.max(effPct, tierPct[doneTier] or 0) end
 
         local ilvl = (recMeta and recMeta.ilvl and recMeta.ilvl > 0 and recMeta.ilvl) or iIlvl or 0
         local reqLvl = (recMeta and recMeta.req and recMeta.req > 0 and recMeta.req) or iReqLvl or 80
@@ -194,14 +191,15 @@ function TalorianTP_ScanAbsorbedItems(force)
         end
 
         local displayName = iName or (recMeta and recMeta.name ~= "" and recMeta.name) or ("Предмет #" .. itemId)
-        UpdateItemForgeCache(itemId, uiTier, isDoneMax, effPct, uiTier > 1, uiTier, ilvl, false)
+        UpdateItemForgeCache(itemId, uiTier, isDoneMax, effPct, uiTier > 1, absorbedTier, ilvl, false)
 
         local prev = recordsByItem[itemId]
         if prev then
             if uiTier > prev.tier then
                 prev.tier, prev.tierName, prev.tierCol = uiTier, tierName, tierCol
-                prev.absTier = uiTier
             end
+            prev.absTier = math.max(prev.absTier, absorbedTier)
+            if absorbedTier > 0 then prev.hasAbsorption = true end
             if effPct > (prev.pct or 0) then prev.pct = effPct end
             if isDoneMax then prev.isAbsorbed = true end
             if link and link:find("item:%d+:") then prev.link = link end
@@ -215,7 +213,7 @@ function TalorianTP_ScanAbsorbedItems(force)
             name = displayName,
             link = link or ("item:" .. itemId),
             tier = uiTier,
-            absTier = uiTier,
+            absTier = absorbedTier,
             tierName = tierName,
             tierCol = tierCol,
             level = reqLvl,
@@ -304,14 +302,12 @@ function TalorianTP_ScanAbsorbedItems(force)
         parsedData.readyStats = rSum
     end
 
+    if not waitingForItem then lastScanKey = curScanKey end
     return parsedData
 end
 
 function TalorianTP_PrintAnalysisToChat()
-    local d = parsedData
-    if d.total == 0 then
-        d = TalorianTP_ScanAbsorbedItems()
-    end
+    local d = TalorianTP_ScanAbsorbedItems()
     TTP.Chat("|cff38bdf8[TalorianTP]|r Сводка поглощения и ковки:")
     TTP.Chat(string.format("  Всего найдено: |cff40ff40%d|r шт. (Завершено на Титаническом 90%%: |cffffd200%d|r)", d.total, d.absorbedCount))
     TTP.Chat(string.format("  |cff00ffffТитанических:|r %d | |cffff8000Легендарных:|r %d | |cffa335eeЭпических:|r %d | |cffffffffОбычных:|r %d",
@@ -321,8 +317,8 @@ end
 do
     local EXP_KIND_BTNS = {
         { id = "all",     label = "Все инсты",  w = 72 },
-        { id = "raid",    label = "Рейды (23)", w = 76 },
-        { id = "dungeon", label = "Данжи (52)", w = 76 },
+        { id = "raid",    label = "Рейды", w = 54 },
+        { id = "dungeon", label = "Данжи", w = 54 },
     }
     local EXP_ERA_BTNS = {
         { id = "all",     label = "Все эры", w = 62 },
@@ -330,6 +326,9 @@ do
         { id = "TBC",     label = "TBC",     w = 42 },
         { id = "Classic", label = "Классика", w = 66 },
     }
+    if AP.isHardmode then
+        EXP_ERA_BTNS[#EXP_ERA_BTNS + 1] = { id = "MoP", label = "MoP", w = 40 }
+    end
     local EXP_DIFF_BTNS = {
         { id = 0, label = "Все реж.",              w = 62 },
         { id = 1, label = "|cff7dd3fc10 об|r",     w = 48 },
@@ -356,7 +355,7 @@ do
         [0] = "|cff9d9d9d", [1] = "|cffffffff", [2] = "|cff1eff00",
         [3] = "|cff0070dd", [4] = "|cffa335ee", [5] = "|cffff8000", [6] = "|cffe6cc80",
     }
-    local EXP_LABELS = { WotLK = "WotLK", TBC = "Burning Crusade", Classic = "Классика" }
+    local EXP_LABELS = { WotLK = "WotLK", TBC = "Burning Crusade", Classic = "Классика", MoP = "MoP" }
     local ZONE_ROW_H = 32
     local ITEM_ROW_H = 34
     local VIS_ZONES = 11
@@ -378,51 +377,41 @@ do
         hlItemId = nil,
     }
 
-    local function GetAllExplorerZones()
-        local out = {}
-        local pools = { RAID_DESTS, DUNGEONS_WOTLK, DUNGEONS_TBC, DUNGEONS_VANILLA }
-        for _, pool in ipairs(pools) do
-            for _, d in ipairs(pool) do
-                table.insert(out, d)
-            end
+    -- The analysis catalogue also includes raids with an entrance NPC only.
+    -- Keep these out of the teleporter's destination list.
+    local explorerZones, byZone, byName = {}, {}, {}
+    local function indexZone(d)
+        explorerZones[#explorerZones + 1] = d
+        if d.attune and not byZone[d.attune] then byZone[d.attune] = d end
+        for _, label in ipairs({ d.name, d.short }) do
+            local key = TalorianTP_Norm(label)
+            if key ~= "" and not byName[key] then byName[key] = d end
         end
-        return out
+    end
+    for _, pool in ipairs({ RAID_DESTS, DUNGEONS_WOTLK, DUNGEONS_TBC, DUNGEONS_VANILLA }) do
+        for _, d in ipairs(pool) do indexZone(d) end
+    end
+    local vaults = AP.Data and AP.Data.Zones and AP.Data.Zones[6125]
+    if vaults and vaults.gate and not byZone[6125] then
+        indexZone({ name = vaults.name, short = vaults.short, gate = vaults.gate,
+            isRaid = true, exp = "MoP", attune = 6125, icon = "Interface\\Icons\\INV_Misc_Map_01" })
     end
 
     local function FindExplorerDest(zoneId, zoneName)
-        local ap = rawget(_G, "AttuneParser")
-        local topId = (zoneId and ap and ap.Data and ap.Data.TopMap and ap.Data.TopMap[zoneId]) or zoneId
-        local pools = { RAID_DESTS, DUNGEONS_WOTLK, DUNGEONS_TBC, DUNGEONS_VANILLA }
-        if topId and topId > 0 then
-            for _, pool in ipairs(pools) do
-                for _, d in ipairs(pool) do
-                    if d.attune == topId or d.attune == zoneId then return d end
-                end
-            end
+        local data = AP.Data
+        local topId = (data and data.TopMap and data.TopMap[zoneId]) or zoneId
+        local dest = byZone[topId] or byZone[zoneId]
+        if dest then return dest end
+        if (not zoneName or zoneName == "") and data and data.Zones and data.Zones[topId] then
+            zoneName = data.Zones[topId].name
         end
-        local qName = zoneName
-        if (not qName or qName == "") and topId and ap and ap.Data and ap.Data.Zones and ap.Data.Zones[topId] then
-            qName = ap.Data.Zones[topId].name
+        local key = TalorianTP_Norm(zoneName or "")
+        if key == "" then return nil end
+        if byName[key] then return byName[key] end
+        for _, d in ipairs(explorerZones) do
+            local name = TalorianTP_Norm(d.name)
+            if name ~= "" and (name:find(key, 1, true) or key:find(name, 1, true)) then return d end
         end
-        if qName and qName ~= "" then
-            local qNorm = TalorianTP_Norm(qName)
-            for _, pool in ipairs(pools) do
-                for _, d in ipairs(pool) do
-                    if TalorianTP_Norm(d.name or "") == qNorm or TalorianTP_Norm(d.short or "") == qNorm then
-                        return d
-                    end
-                end
-            end
-            for _, pool in ipairs(pools) do
-                for _, d in ipairs(pool) do
-                    local dn = TalorianTP_Norm(d.name or "")
-                    if dn ~= "" and (dn:find(qNorm, 1, true) or qNorm:find(dn, 1, true)) then
-                        return d
-                    end
-                end
-            end
-        end
-        return nil
     end
 
     local function BuildOwnedMap()
@@ -461,7 +450,7 @@ do
         return TTP.HasBitMask(dMask, needBit)
     end
 
-    local function CollectZoneItems(zoneDesc)
+    local function CollectZoneItems(zoneDesc, firstMatch)
         local ap = AP
         local items = {}
         local owned = expState.ownedMap or {}
@@ -479,9 +468,8 @@ do
         local maxDiffs = ap.GetZoneMaxDiffs and ap:GetZoneMaxDiffs(topId, zoneDesc.isRaid, zoneDesc.exp) or 1
         local isSingleDiff = (maxDiffs == 1)
         local modeAvailable = isSingleDiff or (not effDiff) or (effDiff <= maxDiffs)
-        local za = ap:GetZoneAnalysis(zoneDesc.attune, {
-            diffId = effDiff, isRaid = zoneDesc.isRaid, exp = zoneDesc.exp, scope = "hero",
-        })
+        local za
+        if not firstMatch then za = TTP.GetZoneAnalysisCached(zoneDesc, effDiff, ap, nil, false) end
         if not modeAvailable then return items, za end
 
         local exclHeavy = (ap.GetSetting == nil) or (ap:GetSetting("excludeHeavyQuests") ~= false)
@@ -526,7 +514,8 @@ do
                 local isNew = st.isNew == true
                 local needsForge = st.needsForge == true
                 if srv and srv.absorbed and doneTier < 0 then
-                    doneTier = 0; curPct = 20; remainPct = maxPct - 20; isNew = false; needsForge = true; isDone = false
+                    doneTier, curPct = 0, ap.TIER_PCT[0] or 20
+                    remainPct, isNew, needsForge, isDone = maxPct - curPct, false, true, false
                 end
 
                 local cat = isDone and "done" or (needsForge and "forge" or "new")
@@ -537,24 +526,12 @@ do
                     or (cat == stFilter)
 
                 if passSt then
-                    local _, coreSum = 0, 0
-                    if ap.GetItemStats then _, coreSum = ap:GetItemStats(eid, sfx) end
-                    coreSum = coreSum or 0
-                    local remStats = isDone and 0 or math.floor(coreSum * ((isNew and maxPct or remainPct) / 100) + 0.5)
-                    local iName, iLink, iQual, iIlvl, iIcon
-                    if ap.GetItemInfo then
-                        local info = ap:GetItemInfo(eid, sfx)
-                        if type(info) == "table" then
-                            iName, iLink, iQual, iIlvl, iIcon = info.name, info.link, info.quality, info.ilvl, info.icon
-                        end
-                    end
-                    local gNm, gLk, gQ, gIl, _, _, _, _, _, gIc = GetItemInfo(eid)
-                    local realG = (gNm and gNm ~= "" and not gNm:find("^Item_%d+$")) and gNm or nil
-                    iName = realG or iName or (rec.name and rec.name ~= "" and rec.name) or gNm or ("Предмет #" .. eid)
-                    iLink = gLk or iLink or ("item:" .. eid .. ":0:0:0:0:0:" .. tostring(sfx) .. ":0:80")
-                    iQual = gQ or iQual or rec.quality or 4
-                    iIlvl = (rec.ilvl and rec.ilvl > 0 and rec.ilvl) or gIl or iIlvl or 0
-                    iIcon = gIc or iIcon or "Interface\\Icons\\INV_Misc_QuestionMark"
+                    local ref = sfx ~= 0 and ("item:" .. eid .. ":0:0:0:0:0:" .. sfx .. ":0:80") or eid
+                    local name, link, quality, ilvl, _, _, _, _, _, icon = GetItemInfo(ref)
+                    local known = name and name ~= "" and not name:find("^Item_%d+$")
+                    local seen = sfx ~= 0 and ap.GetSeenSuffix and ap.GetSeenSuffix(eid, sfx)
+                    if firstMatch and not known then expState.pendingNames = true end
+                    local iName = (known and name) or (seen and seen.name) or rec.name or name or ("Предмет #" .. eid)
                     local dTag = (not isSingleDiff and not effDiff and ap.GetItemDiffTag)
                         and ap:GetItemDiffTag(eid, topId, dMask, false) or ""
                     local srcText = ExtractItemSourceText(ap, eid)
@@ -566,6 +543,16 @@ do
                     end
 
                     if matchQ then
+                        if firstMatch then return true end
+                        local coreSum = rec.coreSum
+                        if sfx ~= 0 or not coreSum then
+                            coreSum = ap.GetItemStats and select(2, ap:GetItemStats(eid, sfx)) or 0
+                        end
+                        local remStats = isDone and 0 or math.floor(coreSum * ((isNew and maxPct or remainPct) / 100) + 0.5)
+                        local iLink = link or (sfx ~= 0 and ref or ("item:" .. eid))
+                        local iQual = quality or rec.quality or 4
+                        local iIlvl = (rec.ilvl and rec.ilvl > 0 and rec.ilvl) or ilvl or 0
+                        local iIcon = icon or "Interface\\Icons\\INV_Misc_QuestionMark"
                         table.insert(items, {
                             id = eid, sfx = sfx, name = iName, link = iLink, quality = iQual, ilvl = iIlvl,
                             icon = iIcon, diffMask = dMask, diffTag = dTag, cat = cat, doneTier = doneTier,
@@ -577,17 +564,8 @@ do
             end
         end
 
-        local orderRank = { new = 1, forge = 2, done = 3 }
-        table.sort(items, function(a, b)
-            local ra, rb = orderRank[a.cat] or 9, orderRank[b.cat] or 9
-            if ra ~= rb then return ra < rb end
-            if (a.ownedLabel and 1 or 0) ~= (b.ownedLabel and 1 or 0) then
-                return (a.ownedLabel ~= nil)
-            end
-            if a.remainStats ~= b.remainStats then return a.remainStats > b.remainStats end
-            if a.ilvl ~= b.ilvl then return a.ilvl > b.ilvl end
-            return (a.name or "") < (b.name or "")
-        end)
+        if firstMatch then return false end
+        table.sort(items, AP.CompareZoneItems)
 
         return items, za
     end
@@ -638,7 +616,10 @@ do
             end
 
             local curTgt = TalorianTP_DB and TalorianTP_DB.targetRaid
-            if curTgt == d.name then
+            if d.gate then
+                PS.PaintBtn(f.targetBtn, "gold")
+                f.targetBtn.txt:SetText("Вход в Даларане")
+            elseif curTgt == d.name then
                 PS.PaintBtn(f.targetBtn, "green")
                 f.targetBtn.txt:SetText("Выбрано целью")
             else
@@ -810,9 +791,15 @@ do
     RefreshExplorerAll = function(rescanOwned, forceRebuild)
         if not analysisFrame or not analysisFrame:IsShown() then return end
         local f = analysisFrame
+        if AP.Cancel then
+            AP.Cancel("ttp_exp_search")
+            AP.Cancel("ttp_exp_prune")
+        end
+        if f.searchPending then f.ResetScrolls() end
         local ap = rawget(_G, "AttuneParser")
+        if ap.IsAttuneReady then ap:IsAttuneReady() end
         local ownedKey = tostring(ap and ap._ownedEpoch or 0) .. ":" .. tostring(TalorianTP and TalorianTP._ownedRev or 0)
-        if rescanOwned ~= false and (forceRebuild or expState.builtOwnedKey ~= ownedKey) then
+        if forceRebuild or expState.builtOwnedKey ~= ownedKey then
             expState.ownedMap = BuildOwnedMap()
             expState.builtOwnedKey = ownedKey
         end
@@ -825,35 +812,38 @@ do
         local zEpoch = (ap and ap._zoneEpoch) or 0
         local lEpoch = (TalorianTP and TalorianTP._lockEpoch) or 0
         local exclGreen = (ap and ap.GetSetting and ap:GetSetting("excludeGreen") == true) and true or false
+        local exclHeavy = not (ap and ap.GetSetting) or ap:GetSetting("excludeHeavyQuests") ~= false
         local filterSig = table.concat({
             expState.kind or "all",
             expState.era or "all",
             tostring(expState.diff or 0),
             expState.query or "",
+            qNorm and expState.status or "",
+            qNorm and expState.status == "owned" and ownedKey or "",
+            qNorm and tostring(ap._sourceEpoch or 0) or "",
+            tostring(ap.serverAttuneLoaded == true),
             tostring(zEpoch),
             tostring(lEpoch),
             exclGreen and "1" or "0",
+            exclHeavy and "1" or "0",
         }, "|")
 
         local list, totDone, totPool, totNew, totForge, totStats
-        if not forceRebuild and expState.builtFilterSig == filterSig and type(expState.zones) == "table" and #expState.zones > 0 then
+        if not forceRebuild and expState.builtFilterSig == filterSig and expState.zones then
             list = expState.zones
             totDone, totPool, totNew, totForge, totStats = expState.totDone or 0, expState.totPool or 0, expState.totNew or 0, expState.totForge or 0, expState.totStats or 0
         else
-            local allDests = GetAllExplorerZones()
+            expState.pendingNames = false
             list = {}
             totDone, totPool, totNew, totForge, totStats = 0, 0, 0, 0, 0
 
-            for _, d in ipairs(allDests) do
+            for _, d in ipairs(explorerZones) do
                 local kOk = (expState.kind == "all")
                     or (expState.kind == "raid" and d.isRaid)
                     or (expState.kind == "dungeon" and not d.isRaid)
                 local eOk = (expState.era == "all") or (d.exp == expState.era)
                 if kOk and eOk then
-                    local za = (TalorianTP.GetZoneAnalysisCached and TalorianTP.GetZoneAnalysisCached(d, effDiff, ap, nil, true))
-                        or ((ap and ap.GetZoneAnalysis and d.attune) and ap:GetZoneAnalysis(d.attune, {
-                            diffId = effDiff, isRaid = d.isRaid, exp = d.exp, scope = "hero",
-                        })) or nil
+                    local za = TTP.GetZoneAnalysisCached(d, effDiff, ap, nil, true)
                     local modeAvail = (not za) or (za.modeAvailable ~= false)
                     local done = (za and za.completedCount) or 0
                     local total = (za and za.totalPool) or 0
@@ -864,8 +854,7 @@ do
 
                     local includeZone = (not qNorm) or (TalorianTP_Norm(d.name .. " " .. (d.short or "")):find(qNorm, 1, true) ~= nil)
                     if not includeZone and qNorm then
-                        local matchedItems = CollectZoneItems(d)
-                        if matchedItems and #matchedItems > 0 then includeZone = true end
+                        includeZone = CollectZoneItems(d, true) == true
                     end
                     if includeZone then
                         if modeAvail and total > 0 then
@@ -884,6 +873,7 @@ do
                 end
             end
             expState.builtFilterSig = filterSig
+            if qNorm and expState.pendingNames then expState.builtFilterSig = nil end
             expState.totDone, expState.totPool, expState.totNew, expState.totForge, expState.totStats = totDone, totPool, totNew, totForge, totStats
         end
 
@@ -1035,6 +1025,7 @@ do
 
         -- Строки фильтров
         local function ResetExplorerScrolls()
+            f.searchPending = nil
             if f.zoneScroll then
                 f.zoneScroll.offset = 0
                 f.zoneScroll._offset = 0
@@ -1079,7 +1070,7 @@ do
                 f.itemScroll._offset = 0
                 if type(FauxScrollFrame_SetOffset) == "function" then FauxScrollFrame_SetOffset(f.itemScroll, 0) end
             end
-            RefreshExplorerItems()
+            if expState.query ~= "" then RefreshExplorerAll(false) else RefreshExplorerItems() end
         end)
         f.statusBtns = statusBtns
 
@@ -1142,22 +1133,13 @@ do
             ResetExplorerScrolls()
             RefreshExplorerAll(false)
         end)
-        local searchTimer = CreateFrame("Frame", nil, f)
-        searchTimer:Hide()
-        searchTimer._rem = 0
-        searchTimer:SetScript("OnUpdate", function(self, el)
-            self._rem = (self._rem or 0) - (el or 0)
-            if self._rem <= 0 then
-                self:Hide()
-                if f:IsShown() then
-                    ResetExplorerScrolls()
-                    RefreshExplorerAll(false)
-                end
-            end
-        end)
+        local function ApplySearch()
+            if not f:IsShown() then return end
+            ResetExplorerScrolls()
+            RefreshExplorerAll(false)
+        end
         searchEdit:SetScript("OnEscapePressed", function(self) if self.ClearFocus then self:ClearFocus() end end)
         searchEdit:SetScript("OnEnterPressed", function(self)
-            searchTimer:Hide()
             if self.ClearFocus then self:ClearFocus() end
             ResetExplorerScrolls()
             RefreshExplorerAll(false)
@@ -1168,17 +1150,20 @@ do
             if txt ~= "" then ph:Hide(); clearSearchBtn:Show() else ph:Show(); clearSearchBtn:Hide() end
             if f._suppressSearch then return end
             if isUserInput == true and txt ~= "" then
-                searchTimer._rem = 0.16
-                searchTimer:Show()
+                f.searchPending = true
+                AP.After(0.16, ApplySearch, "ttp_exp_search")
             else
-                searchTimer:Hide()
-                ResetExplorerScrolls()
-                RefreshExplorerAll(false)
+                ApplySearch()
             end
         end)
         f.searchPh = ph
         f.clearSearchBtn = clearSearchBtn
         f:HookScript("OnHide", function()
+            f.searchPending = nil
+            if AP.Cancel then
+                AP.Cancel("ttp_exp_search")
+                AP.Cancel("ttp_exp_prune")
+            end
             if searchEdit.ClearFocus then searchEdit:ClearFocus() end
             PlaySound("igCharacterInfoClose")
         end)
@@ -1309,6 +1294,11 @@ do
         tbt:SetText("Цель Талориана")
         targetBtn.txt = tbt
         targetBtn:SetScript("OnClick", function()
+            local dest = expState.selMeta and expState.selMeta.dest
+            if dest and dest.gate then
+                TTP.Print(dest.name .. " - " .. dest.gate .. ". Нужны уровень 80 и 64-битный клиент. Сложность 1-4 выбирается у входа.")
+                return
+            end
             if expState.selZoneName and TalorianTP_SetTarget then
                 TalorianTP_SetTarget(expState.selZoneName)
                 RefreshExplorerItems()
@@ -1570,10 +1560,7 @@ do
             expState.status = "all"
         elseif dest and dest.attune then
             local ap = rawget(_G, "AttuneParser")
-            local za = (ap and ap.GetZoneAnalysis) and ap:GetZoneAnalysis(dest.attune, {
-                diffId = (expState.diff > 0) and expState.diff or nil,
-                isRaid = dest.isRaid, exp = dest.exp, scope = "hero",
-            }) or nil
+            local za = TTP.GetZoneAnalysisCached(dest, (expState.diff > 0) and expState.diff or nil, ap, nil, false)
             if za and ((za.newCount or 0) + (za.forgeCount or 0)) == 0 then
                 expState.status = "all"
             else
@@ -1684,21 +1671,23 @@ do
 
     local topOpt = { wedMode = false, onlyUnlocked = false, wedAutoInit = false, builtKey = nil }
 
-    local function BuildTopRows(forceRebuild)
+    local function BuildTopRows(forceRebuild, gift)
         local ap = AP
+        if ap.IsAttuneReady then ap:IsAttuneReady() end
         local buildKey = table.concat({
             tostring(topMode or "all"),
             tostring(topOpt.wedMode),
             tostring(topOpt.onlyUnlocked),
+            tostring(gift and gift.isThursday == true),
+            tostring(ap and ap._dataEpoch or 0),
             tostring(ap and ap._zoneEpoch or 0),
             tostring(TalorianTP and TalorianTP._lockEpoch or 0),
         }, "|")
-        if not forceRebuild and topOpt.builtKey == buildKey and #topRowsData > 0 then
+        if not forceRebuild and topOpt.builtKey == buildKey then
             return
         end
-        topOpt.builtKey = buildKey
+        topOpt.builtKey = nil
         topRowsData = {}
-        local gift = ap.GetActiveDailyGift and ap:GetActiveDailyGift() or nil
 
         if topMode == "noreq" and ap.GetNoReqLevelItems then
             local nr = ap:GetNoReqLevelItems({ scope = "hero" })
@@ -1754,7 +1743,7 @@ do
                 lockedZones = ap.GetLockedZonesMap and ap:GetLockedZonesMap() or nil,
                 unlockedOnly = topOpt.onlyUnlocked,
             })
-            local expLabels = { [1] = "Classic", [2] = "TBC", [3] = "WotLK" }
+            local expLabels = { [1] = "Classic", [2] = "TBC", [3] = "WotLK", [4] = "MoP" }
             for idx, z in ipairs(recs) do
                 local dest = FindDestByZoneOrName(z.zoneId, z.zoneName)
                 local typeLbl = z.isRaid and "Рейд" or "Подземелье"
@@ -1772,12 +1761,14 @@ do
                     subLabel = cdTag .. (expLbl ~= "" and (expLbl .. " - ") or "") .. typeLbl,
                     rightMain = rightMain,
                     statsText = "+" .. FormatStatValue(stGain) .. " статов",
+                    gate = ap.Data.Zones[z.zoneId] and ap.Data.Zones[z.zoneId].gate,
                     dest = dest,
                     za = z,
                     icon = dest and ResolveIcon(dest.icon) or "Interface\\Icons\\INV_Misc_Map_01",
                 })
             end
         end
+        topOpt.builtKey = buildKey
     end
 
     local function RefreshTopDisplay(forceRebuild)
@@ -1788,7 +1779,7 @@ do
             topOpt.wedAutoInit = true
             topOpt.wedMode = true
         end
-        BuildTopRows(forceRebuild)
+        BuildTopRows(forceRebuild, gift)
 
         if ap and ap.TIER_PCT then
             local tp = ap.TIER_PCT
@@ -2006,7 +1997,7 @@ do
             if not ap then return end
             local g = ap.GetActiveDailyGift and ap:GetActiveDailyGift(true) or nil
             local stk = ap.GetForgeMaterialStock and ap:GetForgeMaterialStock() or nil
-            local eq = ap.GetEquippedAttuneProgress and ap:GetEquippedAttuneProgress() or nil
+            local eq = ap.GetEquippedAttuneProgress and ap:GetEquippedAttuneProgress(g) or nil
             local par = ap.GetParagonInfo and ap:GetParagonInfo() or nil
             local sp = ap.GetPlayerSpecInfo and ap:GetPlayerSpecInfo() or nil
             local as = ap.GetAutoSwapSummary and ap:GetAutoSwapSummary() or nil
@@ -2031,6 +2022,9 @@ do
                     or string.format("x%.2f", eq.xpMult or 1)
                 local gSuffix = ((eq.guildPct or 0) > 0) and string.format(", Ги+%d%%", eq.guildPct) or ""
                 GameTooltip:AddDoubleLine("Надето в прокачке:", string.format("%d предм. (опыт %s%s, ~%d об. / %d данж-кв.)", eq.count or 0, multStr, gSuffix, eq.questsToFinishAllNormal or 0, eq.questsToFinishAllDungeon or 0), 0.85, 0.85, 0.85, 0.4, 1, 0.5)
+                if (eq.professionPct or 0) > 0 then
+                    GameTooltip:AddLine("Чутьё эссенций +" .. eq.professionPct .. "% уже учтено", 0.4, 1, 0.5)
+                end
                 if eq.worldLocked80 then
                     local wlN = tonumber(eq.worldLocked80Count) or 0
                     local wlTxt = (wlN > 0)
@@ -2186,7 +2180,9 @@ do
 
             r:SetScript("OnClick", function(self)
                 local rd = self.rowData
-                if rd and rd.dest then
+                if rd and rd.gate then
+                    TalorianTP_OpenAnalysisForZone(rd.zoneId, rd.zoneName)
+                elseif rd and rd.dest then
                     SelectDestInTalorianUI(rd.dest)
                 elseif rd and rd.kind == "zone" then
                     TTP.Print("Зона \"" .. rd.zoneName .. "\" не входит в быстрый список телепорта Талориана.")
@@ -2200,7 +2196,9 @@ do
                 GameTooltip:ClearLines()
                 local ap = rawget(_G, "AttuneParser")
                 if rd.kind == "item" and rd.itemId then
-                    if ap and ap.RequestItemSources then
+                    if ap and ap.ScheduleTooltipRead then
+                        ap:ScheduleTooltipRead(GameTooltip, "item", rd.itemId)
+                    elseif ap and ap.RequestItemSources then
                         ap:RequestItemSources(rd.itemId)
                     end
                     if not TTP.IsCombatLocked() then
@@ -2256,7 +2254,9 @@ do
                     end
                     GameTooltip:Show()
                 elseif rd.kind == "zone" and rd.za then
-                    if ap and ap.RequestZoneSync and rd.zoneId then
+                    if ap and ap.ScheduleTooltipRead and rd.zoneId then
+                        ap:ScheduleTooltipRead(GameTooltip, "zone", rd.zoneId)
+                    elseif ap and ap.RequestZoneSync and rd.zoneId then
                         ap:RequestZoneSync(rd.zoneId)
                     end
                     local za = rd.za
@@ -2271,7 +2271,9 @@ do
                     if (za.noReqCount or 0) > 0 then
                         GameTooltip:AddDoubleLine("Вещи 1 ур.:", "|cff66ffcc" .. za.noReqCount .. " шт.|r", 0.8, 0.8, 0.8, 1, 1, 1)
                     end
-                    if rd.dest then
+                    if rd.gate then
+                        GameTooltip:AddLine("Открыть анализ. Вход через NPC " .. rd.gate, 0.2, 1, 0.4)
+                    elseif rd.dest then
                         GameTooltip:AddLine(" ")
                         GameTooltip:AddLine("Клик: выбрать целью в TalorianTP", 0.2, 1, 0.4)
                     end
@@ -2297,7 +2299,7 @@ do
         syncBtn:SetScript("OnClick", function()
             local ap = rawget(_G, "AttuneParser")
             if ap and ap.RequestServerSync then
-                ap:RequestServerSync(true)
+                ap:RequestServerSync(true, { tab = "top" })
             end
             RefreshTopDisplay(true)
         end)
