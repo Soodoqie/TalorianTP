@@ -4,24 +4,24 @@
         if SummonTalorianIfNeeded then SummonTalorianIfNeeded() end if CheckAndMarkTalorian then CheckAndMarkTalorian() end
     </Binding>
     <Binding name="TALORIAN_TP_ICC">
-        TalorianTP_SetTarget("Цитадель Ледяной Короны");
+        if TalorianTP_SetTarget then TalorianTP_SetTarget("Цитадель Ледяной Короны") end
     </Binding>
     <Binding name="TALORIAN_TP_TOC">
-        TalorianTP_SetTarget("Испытание крестоносца");
+        if TalorianTP_SetTarget then TalorianTP_SetTarget("Испытание крестоносца") end
     </Binding>
     <Binding name="TALORIAN_TP_RS">
-        TalorianTP_SetTarget("Рубиновое святилище");
+        if TalorianTP_SetTarget then TalorianTP_SetTarget("Рубиновое святилище") end
     </Binding>
     <Binding name="TALORIAN_TP_NAXX">
-        TalorianTP_SetTarget("Наксрамас");
+        if TalorianTP_SetTarget then TalorianTP_SetTarget("Наксрамас") end
     </Binding>
     <Binding name="TALORIAN_RESET_CD">
-        TalorianTP_ResetAllCD();
+        if TalorianTP_ResetAllCD then TalorianTP_ResetAllCD() end
     </Binding>
     <Binding name="TALORIAN_MODE_BUFF">
-        TalorianTP_SetMode("buffer");
+        if TalorianTP_SetMode then TalorianTP_SetMode("buffer") end
     </Binding>
     <Binding name="TALORIAN_MODE_BANK">
-        TalorianTP_SetMode("bank");
+        if TalorianTP_SetMode then TalorianTP_SetMode("bank") end
     </Binding>
 </Bindings>

@@ -316,23 +316,27 @@ end
 
 do
     local EXP_KIND_BTNS = {
-        { id = "all",     label = "Все инсты",  w = 72 },
+        { id = "all",     label = "Все",        w = 44 },
         { id = "raid",    label = "Рейды", w = 54 },
         { id = "dungeon", label = "Данжи", w = 54 },
     }
     local EXP_ERA_BTNS = {
-        { id = "all",     label = "Все эры", w = 62 },
-        { id = "WotLK",   label = "WotLK",   w = 50 },
-        { id = "TBC",     label = "TBC",     w = 42 },
-        { id = "Classic", label = "Классика", w = 66 },
+        { id = "all",     label = "Все эры", w = 54 },
+        { id = "WotLK",   label = "WotLK",   w = 46 },
+        { id = "TBC",     label = "TBC",     w = 36 },
+        { id = "Classic", label = "Классика", w = 58 },
     }
     if AP.isHardmode then
-        EXP_ERA_BTNS[#EXP_ERA_BTNS + 1] = { id = "MoP", label = "MoP", w = 40 }
+        for _, name in ipairs({"Cata","MoP","WoD"}) do
+            EXP_ERA_BTNS[#EXP_ERA_BTNS + 1] = {id=name, label=name, w=39}
+        end
     end
     local EXP_DIFF_BTNS = {
         { id = 0, label = "Все реж.",              w = 62 },
-        { id = 1, label = "|cff7dd3fc10 об|r",     w = 48 },
-        { id = 2, label = "|cff7dd3fc25 об|r",     w = 48 },
+        { id = 1, label = "|cff7dd3fc10 об|r", w = 48, dungeon = "|cff7dd3fcОб|r",
+            mixed = "|cff7dd3fcОб/10|r", mode = "|cff7dd3fcОбычный|r" },
+        { id = 2, label = "|cff7dd3fc25 об|r", w = 48, dungeon = "|cfffbbf24Гер|r",
+            mixed = "|cfffbbf24Гер|r/|cff7dd3fc25|r", mode = "|cfffbbf24Героический|r" },
         { id = 3, label = "|cfffbbf2410 гер|r",    w = 52 },
         { id = 4, label = "|cfffbbf2425 гер|r",    w = 52 },
     }
@@ -344,7 +348,6 @@ do
         { id = "done",  label = "Готово 90%", w = 84 },
         { id = "all",   label = "Все",       w = 46 },
     }
-    local DIFF_BITS = { [1] = 1, [2] = 2, [3] = 4, [4] = 8 }
     local TIER_UI = {
         [3] = { name = "Титанический", short = "Тит. 90%",    col = "00ffff", hex = "|cff00ffff" },
         [2] = { name = "Легендарный", short = "Легенд. 50%", col = "ff8000", hex = "|cffff8000" },
@@ -391,20 +394,33 @@ do
     for _, pool in ipairs({ RAID_DESTS, DUNGEONS_WOTLK, DUNGEONS_TBC, DUNGEONS_VANILLA }) do
         for _, d in ipairs(pool) do indexZone(d) end
     end
-    local vaults = AP.Data and AP.Data.Zones and AP.Data.Zones[6125]
-    if vaults and vaults.gate and not byZone[6125] then
-        indexZone({ name = vaults.name, short = vaults.short, gate = vaults.gate,
-            isRaid = true, exp = "MoP", attune = 6125, icon = "Interface\\Icons\\INV_Misc_Map_01" })
+    local expansions = AP.Rules.Eras
+    for id, zone in pairs(AP.Data and AP.Data.Zones or {}) do
+        if not byZone[id] and AP.Data.ZoneItems[id] and AP.IsZoneInstance and AP:IsZoneInstance(id)
+            and (not AP.Data.TopMap[id] or AP.Data.TopMap[id] == id) then
+            indexZone({ name = zone.name, short = zone.short, gate = zone.gate, analysisOnly = true,
+                isRaid = zone.isRaid, exp = expansions[zone.exp] or "Classic", attune = id,
+                icon = "Interface\\Icons\\INV_Misc_Map_01" })
+        end
+    end
+
+    -- Use the same zone index for routing. Analysis-only entries never select
+    -- an unrelated destination even if its display name is similar.
+    function TTP.TeleportDestination(zoneId, zoneName)
+        local entry = byZone[zoneId]
+        if entry and entry.analysisOnly then return end
+        if zoneName and zoneName ~= "" then
+            local match = FindDestByName(zoneName)
+            if match and (not entry or match.attune == zoneId) then return match end
+        end
+        return entry
     end
 
     local function FindExplorerDest(zoneId, zoneName)
         local data = AP.Data
         local topId = (data and data.TopMap and data.TopMap[zoneId]) or zoneId
         local dest = byZone[topId] or byZone[zoneId]
-        if dest then return dest end
-        if (not zoneName or zoneName == "") and data and data.Zones and data.Zones[topId] then
-            zoneName = data.Zones[topId].name
-        end
+        if zoneId then return dest end
         local key = TalorianTP_Norm(zoneName or "")
         if key == "" then return nil end
         if byName[key] then return byName[key] end
@@ -424,32 +440,6 @@ do
         return {}
     end
 
-    local function ExtractItemSourceText(ap, eid)
-        if not (ap and type(ap.GetItemSources) == "function") then return nil end
-        local ok, src = pcall(ap.GetItemSources, ap, eid)
-        if not ok or type(src) ~= "table" or type(src.list) ~= "table" or #src.list == 0 then
-            return nil
-        end
-        local first = src.list[1]
-        local nm = first.name and first.name ~= "" and first.name or nil
-        if first.st == 4 then
-            return "Квест: " .. (nm or ("#" .. tostring(first.smp or "")))
-        elseif nm then
-            local ch = (first.chance and first.chance > 0 and ap.FormatChance) and (" (" .. ap.FormatChance(first.chance) .. ")") or ""
-            return nm .. ch
-        end
-        return "Добыча / сундуки инста"
-    end
-
-    local function MatchesZoneDiff(dMask, effDiffId, maxDiffs, isSingleDiff)
-        if isSingleDiff or not effDiffId then return true end
-        if maxDiffs < effDiffId then return false end
-        if not dMask or dMask <= 0 then return true end
-        local needBit = DIFF_BITS[effDiffId]
-        if not needBit then return true end
-        return TTP.HasBitMask(dMask, needBit)
-    end
-
     local function CollectZoneItems(zoneDesc, firstMatch)
         local ap = AP
         local items = {}
@@ -465,101 +455,24 @@ do
         end
 
         local topId = (ap.Data.TopMap and ap.Data.TopMap[zoneDesc.attune]) or zoneDesc.attune
-        local maxDiffs = ap.GetZoneMaxDiffs and ap:GetZoneMaxDiffs(topId, zoneDesc.isRaid, zoneDesc.exp) or 1
-        local isSingleDiff = (maxDiffs == 1)
-        local modeAvailable = isSingleDiff or (not effDiff) or (effDiff <= maxDiffs)
-        local za
-        if not firstMatch then za = TTP.GetZoneAnalysisCached(zoneDesc, effDiff, ap, nil, false) end
-        if not modeAvailable then return items, za end
-
-        local exclHeavy = (ap.GetSetting == nil) or (ap:GetSetting("excludeHeavyQuests") ~= false)
-        local exclGreen = (ap.GetSetting ~= nil) and (ap:GetSetting("excludeGreen") == true)
-        local srvItems = (ap.serverZoneItems and ap.serverZoneItems[topId]) or nil
-        local poolSet = {}
-        local staticList = ap.Data.ZoneItems[topId]
-        if staticList then
-            for _, eid in ipairs(staticList) do poolSet[eid] = true end
-        end
-        if srvItems then
-            for eid in pairs(srvItems) do poolSet[eid] = true end
-        end
-
-        for eid in pairs(poolSet) do
-            local srv = srvItems and srvItems[eid]
-            local sfx = (srv and srv.suffix) or 0
-            local rec = ap.ParseItemRecord and ap.ParseItemRecord(eid) or {}
-            local usable = (not ap.CanHeroAbsorb) or (ap:CanHeroAbsorb(eid) == true)
-            local skipHeavy = exclHeavy and ap.IsOnlyHeavyQuest and ap.IsOnlyHeavyQuest(eid)
-            local skipGreen = exclGreen and ap.IsItemGreenQuality and ap.IsItemGreenQuality(eid, rec)
-            local dMask = 1
-            if not isSingleDiff then
-                dMask = (srv and srv.modeMask and srv.modeMask > 0) and srv.modeMask or (rec.diffMask or 0)
-                if dMask == 0 and ap.InferRuntimeDiffMask and rec.ilvl and rec.ilvl > 0 then
-                    local zMeta = ap.Data.Zones and ap.Data.Zones[topId]
-                    local zExp = (zMeta and zMeta.exp) or (zoneDesc.exp == "WotLK" and 3 or (zoneDesc.exp == "TBC" and 2 or 1))
-                    dMask = ap.InferRuntimeDiffMask(topId, eid, rec.ilvl, zoneDesc.isRaid == true, zExp)
-                end
-                if maxDiffs == 2 and dMask >= 4 then
-                    dMask = TTP.ClampTwoDiffMask(dMask)
-                end
-            end
-
-            if usable and not skipHeavy and not skipGreen and MatchesZoneDiff(dMask, effDiff, maxDiffs, isSingleDiff) then
-                local st = ap.GetItemServerStatus and ap:GetItemServerStatus(eid, sfx) or {}
-                local doneTier = st.doneTier or -1
-                local curPct = st.curPct or 0
-                local remainPct = st.remainPct or 0
-                local maxPct = st.maxPct or 90
-                local isDone = st.isCompleted == true
-                local isNew = st.isNew == true
-                local needsForge = st.needsForge == true
-                if srv and srv.absorbed and doneTier < 0 then
-                    doneTier, curPct = 0, ap.TIER_PCT[0] or 20
-                    remainPct, isNew, needsForge, isDone = maxPct - curPct, false, true, false
-                end
-
-                local cat = isDone and "done" or (needsForge and "forge" or "new")
-                local ownLbl = owned[eid]
-                local passSt = (stFilter == "all")
-                    or (stFilter == "need" and (cat == "new" or cat == "forge"))
-                    or (stFilter == "owned" and ownLbl ~= nil)
-                    or (cat == stFilter)
-
-                if passSt then
-                    local ref = sfx ~= 0 and ("item:" .. eid .. ":0:0:0:0:0:" .. sfx .. ":0:80") or eid
-                    local name, link, quality, ilvl, _, _, _, _, _, icon = GetItemInfo(ref)
-                    local known = name and name ~= "" and not name:find("^Item_%d+$")
-                    local seen = sfx ~= 0 and ap.GetSeenSuffix and ap.GetSeenSuffix(eid, sfx)
-                    if firstMatch and not known then expState.pendingNames = true end
-                    local iName = (known and name) or (seen and seen.name) or rec.name or name or ("Предмет #" .. eid)
-                    local dTag = (not isSingleDiff and not effDiff and ap.GetItemDiffTag)
-                        and ap:GetItemDiffTag(eid, topId, dMask, false) or ""
-                    local srcText = ExtractItemSourceText(ap, eid)
-
-                    local matchQ = true
-                    if qNorm then
-                        local hay = TalorianTP_Norm(iName .. " " .. (rec.name or "") .. " " .. (srcText or "") .. " " .. (dTag or ""))
-                        matchQ = hay:find(qNorm, 1, true) ~= nil
-                    end
-
-                    if matchQ then
-                        if firstMatch then return true end
-                        local coreSum = rec.coreSum
-                        if sfx ~= 0 or not coreSum then
-                            coreSum = ap.GetItemStats and select(2, ap:GetItemStats(eid, sfx)) or 0
-                        end
-                        local remStats = isDone and 0 or math.floor(coreSum * ((isNew and maxPct or remainPct) / 100) + 0.5)
-                        local iLink = link or (sfx ~= 0 and ref or ("item:" .. eid))
-                        local iQual = quality or rec.quality or 4
-                        local iIlvl = (rec.ilvl and rec.ilvl > 0 and rec.ilvl) or ilvl or 0
-                        local iIcon = icon or "Interface\\Icons\\INV_Misc_QuestionMark"
-                        table.insert(items, {
-                            id = eid, sfx = sfx, name = iName, link = iLink, quality = iQual, ilvl = iIlvl,
-                            icon = iIcon, diffMask = dMask, diffTag = dTag, cat = cat, doneTier = doneTier,
-                            curPct = curPct, remainPct = remainPct, coreStats = coreSum, remainStats = remStats,
-                            ownedLabel = ownLbl, srcText = srcText, isRand = rec.hasRandomSuffix == true,
-                        })
-                    end
+        local za = TTP.GetZoneAnalysisCached(zoneDesc, effDiff, ap, nil, false, expState.scope, expState.runZone)
+        if not za or not za.members or za.modeAvailable == false then return items, za end
+        local isSingleDiff = za.isSingleDiff
+        for _, member in ipairs(za.members) do
+            local eid, doneTier = member.id, member.tier
+            local cat = doneTier >= 3 and "done" or (doneTier < 0 and "new" or "forge")
+            local ownLbl = owned[eid]
+            local passSt = (stFilter == "all")
+                or (stFilter == "need" and (cat == "new" or cat == "forge"))
+                or (stFilter == "owned" and ownLbl ~= nil)
+                or (cat == stFilter)
+            if passSt then
+                local tag = (not isSingleDiff and not effDiff) and ap:GetItemDiffTag(eid, topId, member.diffMask, false) or ""
+                if not qNorm or ap.ZoneItemMatches(member, topId, tag, qNorm) then
+                    if firstMatch then return true end
+                    local row = ap.ZoneItemRow(member, topId, cat, tag)
+                    row.ownedLabel = ownLbl
+                    items[#items + 1] = row
                 end
             end
         end
@@ -568,6 +481,19 @@ do
         table.sort(items, AP.CompareZoneItems)
 
         return items, za
+    end
+
+    local function ZoneInfo(d, za)
+        local kind = d.isRaid and "Рейд" or "Подземелье"
+        local info = "|cff94a3b8" .. kind .. " - " .. (EXP_LABELS[d.exp] or d.exp or "") .. "|r"
+        if not za or za.modeAvailable == false then return info end
+        local def = EXP_DIFF_BTNS[expState.diff + 1]
+        if def and expState.diff > 0 and not za.isSingleDiff then
+            local mode = d.isRaid and def.label or def.mode
+            if mode then info = info .. "  |  " .. mode end
+        end
+        if za.runLoot then info = info .. "  |  |cff4ade80За проход|r" end
+        return info
     end
 
     local RefreshExplorerAll
@@ -599,18 +525,25 @@ do
         expState.selMeta = sel
 
         -- Баннер выбранного инста
+        local showTarget = sel and (not sel.dest.analysisOnly or sel.dest.gate)
+        if showTarget then f.targetBtn:Show() else f.targetBtn:Hide() end
+        local width = f.bannerTextWidth - (showTarget and (f.targetBtn:GetWidth() + 8) or 0)
+        f.selTitle:SetWidth(width)
+        f.selInfo:SetWidth(width)
         if sel then
             local d = sel.dest
             f.selIcon:SetTexture(ResolveIcon(d.icon))
-            f.selTitle:SetText("|cfffce08c" .. d.name .. "|r |cff94a3b8(" .. (d.isRaid and "Рейд" or "Подземелье") .. " - " .. (EXP_LABELS[d.exp] or d.exp or "") .. ")|r")
+            f.selTitle:SetText("|cfffce08c" .. d.name .. "|r")
+            f.selInfo:SetText(ZoneInfo(d, za))
             if za and za.modeAvailable == false then
                 f.selSub:SetText("|cffff7070Выбранная сложность отсутствует для этого инста|r")
             elseif za and za.totalPool and za.totalPool > 0 then
                 local doneCnt = za.completedCount or 0
-                local pct = math.floor((doneCnt / za.totalPool) * 100 + 0.5)
-                local remSt = za.totalRemainStats or 0
-                f.selSub:SetText(string.format("Освоено: |cff40ff40%d/%d (%d%%)|r | Новых: |cff40ff40%d|r | Ковка: |cffffd200%d|r | Осталось: |cff38bdf8+%s стат.|r | Показано: |cffffffff%d|r",
-                    doneCnt, za.totalPool, pct, za.newCount or 0, za.forgeCount or 0, FormatStatValue(remSt), #items))
+                local pct = AP.Rules.Progress(doneCnt, za.totalPool)
+                local label = expState.scope == "account" and "Аккаунт · все классы" or UnitClass("player") or "Герой"
+                local gain = AP.FilteredGainText(items, za.progressReady)
+                f.selSub:SetText(string.format("%s | Освоено %d/%d (%d%%) | Показано %d | По списку |cff38bdf8%s|r стат.",
+                    label, doneCnt, za.totalPool, pct, #items, gain))
             else
                 f.selSub:SetText(string.format("Показано предметов: |cffffffff%d|r", #items))
             end
@@ -629,6 +562,7 @@ do
         else
             f.selIcon:SetTexture("Interface\\Icons\\INV_Misc_QuestionMark")
             f.selTitle:SetText("|cff94a3b8Нет подходящих инстов|r")
+            f.selInfo:SetText("")
             f.selSub:SetText("Измените фильтр эры, типа или поиска.")
         end
 
@@ -662,6 +596,7 @@ do
             local r = rows[i]
             local it = items[i + offset]
             if it then
+                AP.FillZoneItemRow(it)
                 r.itemData = it
                 r.zoneDest = sel and sel.dest or nil
                 r.icon:SetTexture(it.icon or "Interface\\Icons\\INV_Misc_QuestionMark")
@@ -675,16 +610,19 @@ do
                 local statPart = (it.coreStats and it.coreStats > 0) and ("  |cff64748b(база статов: " .. FormatStatValue(it.coreStats) .. ")|r") or ""
                 r.source:SetText(srcPart .. statPart)
 
-                if it.cat == "done" then
+                if it.variantText then
+                    r.status:SetText("|cffffd200" .. it.variantText .. "|r")
+                    r.gain:SetText("|cff38bdf8" .. AP.ItemGainText(it, FormatStatValue) .. "|r")
+                elseif it.cat == "done" then
                     r.status:SetText("|cff00ffffТитанич. 90%|r")
                     r.gain:SetText("|cff40ff40Готово|r")
                 elseif it.cat == "forge" then
                     local ti = TIER_UI[it.doneTier or 0] or TIER_UI[0]
                     r.status:SetText(ti.hex .. ti.short .. "|r -> |cff00ffff90%|r")
-                    r.gain:SetText((it.remainStats > 0) and ("|cffffd200+" .. FormatStatValue(it.remainStats) .. " стат.|r") or (it.isRand and "|cffaaaaaaсуффикс|r" or ""))
+                    r.gain:SetText("|cffffd200" .. AP.ItemGainText(it, FormatStatValue) .. "|r")
                 else
                     r.status:SetText("|cff40ff40Новый (0%)|r")
-                    r.gain:SetText((it.remainStats > 0) and ("|cff38bdf8+" .. FormatStatValue(it.remainStats) .. " стат.|r") or (it.isRand and "|cffaaaaaaсуффикс|r" or ""))
+                    r.gain:SetText("|cff38bdf8" .. AP.ItemGainText(it, FormatStatValue) .. "|r")
                 end
 
                 local isHl = (expState.hlItemId and it.id == expState.hlItemId)
@@ -814,13 +752,14 @@ do
         local exclGreen = (ap and ap.GetSetting and ap:GetSetting("excludeGreen") == true) and true or false
         local exclHeavy = not (ap and ap.GetSetting) or ap:GetSetting("excludeHeavyQuests") ~= false
         local filterSig = table.concat({
-            expState.kind or "all",
+            expState.scope or "hero", expState.kind or "all",
             expState.era or "all",
-            tostring(expState.diff or 0),
+            tostring(expState.diff or 0), tostring(expState.runZone or 0),
             expState.query or "",
             qNorm and expState.status or "",
             qNorm and expState.status == "owned" and ownedKey or "",
             qNorm and tostring(ap._sourceEpoch or 0) or "",
+            qNorm and tostring(ap._aliasEpoch or 0) or "",
             tostring(ap.serverAttuneLoaded == true),
             tostring(zEpoch),
             tostring(lEpoch),
@@ -833,23 +772,23 @@ do
             list = expState.zones
             totDone, totPool, totNew, totForge, totStats = expState.totDone or 0, expState.totPool or 0, expState.totNew or 0, expState.totForge or 0, expState.totStats or 0
         else
-            expState.pendingNames = false
             list = {}
             totDone, totPool, totNew, totForge, totStats = 0, 0, 0, 0, 0
 
+            local summary = AP.NewDropSummary()
             for _, d in ipairs(explorerZones) do
                 local kOk = (expState.kind == "all")
                     or (expState.kind == "raid" and d.isRaid)
                     or (expState.kind == "dungeon" and not d.isRaid)
                 local eOk = (expState.era == "all") or (d.exp == expState.era)
                 if kOk and eOk then
-                    local za = TTP.GetZoneAnalysisCached(d, effDiff, ap, nil, true)
+                    local za = TTP.GetZoneAnalysisCached(d, effDiff, ap, nil, true, expState.scope, expState.runZone)
                     local modeAvail = (not za) or (za.modeAvailable ~= false)
                     local done = (za and za.completedCount) or 0
                     local total = (za and za.totalPool) or 0
                     local newCnt = (za and za.newCount) or 0
                     local forgeCnt = (za and za.forgeCount) or 0
-                    local pct = (total > 0) and math.floor((done / total) * 100 + 0.5) or 0
+                    local pct = AP.Rules.Progress(done, total)
                     local remStats = (za and za.totalRemainStats) or 0
 
                     local includeZone = (not qNorm) or (TalorianTP_Norm(d.name .. " " .. (d.short or "")):find(qNorm, 1, true) ~= nil)
@@ -858,22 +797,19 @@ do
                     end
                     if includeZone then
                         if modeAvail and total > 0 then
-                            totDone = totDone + done
-                            totPool = totPool + total
-                            totNew = totNew + newCnt
-                            totForge = totForge + forgeCnt
-                            totStats = totStats + remStats
+                            AP.AddUniqueDrops(summary, za)
                         end
                         table.insert(list, {
                             dest = d, modeAvailable = modeAvail, done = done, total = total,
-                            newCnt = newCnt, forgeCnt = forgeCnt, pct = pct, remainStats = remStats,
+                            newCnt = newCnt, forgeCnt = forgeCnt, pct = pct, remainStats = remStats, high = za and za.totalHigh,
                             locked = IsInstanceLocked(d.name, effDiff, d.isRaid, d.exp, d.aliases),
                         })
                     end
                 end
             end
+            totDone, totPool, totNew, totForge, totStats = summary.done, summary.total, summary.new, summary.forge, summary.low
+            expState.totHigh, expState.pendingStats = summary.high, summary.pending
             expState.builtFilterSig = filterSig
-            if qNorm and expState.pendingNames then expState.builtFilterSig = nil end
             expState.totDone, expState.totPool, expState.totNew, expState.totForge, expState.totStats = totDone, totPool, totNew, totForge, totStats
         end
 
@@ -902,10 +838,11 @@ do
 
         for _, b in ipairs(f.kindBtns) do PS.PaintBtn(b, (b.id == expState.kind) and "gold" or "dark") end
         for _, b in ipairs(f.eraBtns) do PS.PaintBtn(b, (b.id == expState.era) and "gold" or "dark") end
-        for _, b in ipairs(f.diffBtns) do
+        for i, b in ipairs(f.diffBtns) do
             PS.PaintBtn(b, (b.id == expState.diff) and "gold" or "dark")
-            if b.id == 1 then b.txt:SetText((expState.kind == "dungeon") and "|cff7dd3fcОб|r" or "|cff7dd3fc10 об|r")
-            elseif b.id == 2 then b.txt:SetText((expState.kind == "dungeon") and "|cfffbbf24Гер|r" or "|cff7dd3fc25 об|r")
+            local def = EXP_DIFF_BTNS[i]
+            if def.mixed then
+                b.txt:SetText(expState.kind == "all" and def.mixed or expState.kind == "dungeon" and def.dungeon or def.label)
             elseif b.id >= 3 then
                 if expState.kind == "dungeon" then b:Hide() else b:Show() end
             end
@@ -915,10 +852,12 @@ do
             PS.PaintBtn(f.noGreenBtn, exclGreen and "green" or "dark")
         end
 
-        if totPool > 0 then
-            local allPct = math.floor((totDone / totPool) * 100 + 0.5)
+        if expState.pendingStats then
+            f.summaryTxt:SetText("Загружается прогресс поглощения...")
+        elseif totPool > 0 then
+            local allPct = AP.Rules.Progress(totDone, totPool)
             f.summaryTxt:SetText(string.format("Выборка |cff4ade80%d/%d (%d%%)|r  |cff475569-|r  Новых |cff4ade80%d|r  |cff475569-|r  Ковка |cfffbbf24%d|r  |cff475569-|r  Ост. |cff38bdf8+%s стат.|r",
-                totDone, totPool, allPct, totNew, totForge, FormatStatValue(totStats)))
+                totDone, totPool, allPct, totNew, totForge, AP.GainText(totStats, expState.totHigh, FormatStatValue)))
         else
             f.summaryTxt:SetText("Выберите рейд или подземелье слева для просмотра предметов и источников.")
         end
@@ -942,7 +881,7 @@ do
             btn.id = fd.id
             btn:SetScript("OnClick", function() onSelect(fd.id) end)
             table.insert(out, btn)
-            x = x + fd.w + 4
+            x = x + fd.w + 2
         end
         return out, x
     end
@@ -1004,7 +943,7 @@ do
                 return
             end
             TTP.Chat(string.format("|cff38bdf8[Talorian]|r %s: %d/%d (%d%%) | Новых: %d | Ковка: %d (+%s стат.)",
-                sel.dest.name, sel.done, sel.total, sel.pct, sel.newCnt, sel.forgeCnt, FormatStatValue(sel.remainStats)))
+                sel.dest.name, sel.done, sel.total, sel.pct, sel.newCnt, sel.forgeCnt, AP.GainText(sel.remainStats, sel.high, FormatStatValue)))
             local shown = 0
             for _, it in ipairs(expState.items) do
                 if it.cat ~= "done" and shown < 5 then
@@ -1054,11 +993,32 @@ do
         f.eraBtns = eraBtns
 
         local diffBtns = CreateFilterRow(f, EXP_DIFF_BTNS, -52, eraEndX + 8, function(id)
+            -- Filter the selected run's drops, including items shared with other zones.
+            local runZone, sel = expState.runZone, expState.selMeta
+            if runZone and (not sel or sel.dest.attune ~= runZone or id > AP:GetZoneMaxDiffs(runZone)) then
+                expState.runZone = nil
+            end
             expState.diff = id
             ResetExplorerScrolls()
+            expState.scrollToSel = expState.runZone ~= nil
             RefreshExplorerAll(false)
         end)
         f.diffBtns = diffBtns
+        for i, b in ipairs(diffBtns) do
+            local def = EXP_DIFF_BTNS[i]
+            if def.mixed then
+                b:SetScript("OnEnter", function(self)
+                    if expState.kind ~= "all" then return end
+                    GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
+                    GameTooltip:SetText("Подземелья: " .. def.mode)
+                    GameTooltip:AddLine("Рейды: " .. def.label)
+                    GameTooltip:Show()
+                end)
+                b:SetScript("OnLeave", function(self)
+                    if GameTooltip:GetOwner() == self then GameTooltip:Hide() end
+                end)
+            end
+        end
 
         local statusBtns, stEndX = CreateFilterRow(f, EXP_STATUS_BTNS, -77, 16, function(id)
             expState.status = id
@@ -1146,9 +1106,10 @@ do
         end)
         searchEdit:SetScript("OnTextChanged", function(self, isUserInput)
             local txt = self:GetText() or ""
+            -- SetText может прислать событие уже после прокрутки к выбранной зоне.
+            if f._suppressSearch or txt == expState.query then return end
             expState.query = txt
             if txt ~= "" then ph:Hide(); clearSearchBtn:Show() else ph:Show(); clearSearchBtn:Hide() end
-            if f._suppressSearch then return end
             if isUserInput == true and txt ~= "" then
                 f.searchPending = true
                 AP.After(0.16, ApplySearch, "ttp_exp_search")
@@ -1267,7 +1228,7 @@ do
         -- Правая панель: шапка выбранного инста + список вещей
         local banner = CreateFrame("Frame", nil, f)
         banner:SetPoint("TOPLEFT", leftBox, "TOPRIGHT", 8, 0)
-        banner:SetSize(512, 46)
+        banner:SetSize(512, 60)
         banner:SetBackdrop(PS.BD_FILL)
         banner:SetBackdropColor(0.035, 0.040, 0.055, 0.44)
         do
@@ -1281,13 +1242,13 @@ do
 
         local selIcon = banner:CreateTexture(nil, "ARTWORK")
         selIcon:SetSize(32, 32)
-        selIcon:SetPoint("LEFT", 8, 0)
+        selIcon:SetPoint("TOPLEFT", 8, -4)
         selIcon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
         f.selIcon = selIcon
 
         local targetBtn = CreateFrame("Button", nil, banner)
         targetBtn:SetSize(118, 24)
-        targetBtn:SetPoint("RIGHT", -8, 0)
+        targetBtn:SetPoint("TOPRIGHT", -8, -8)
         PS.StyleBtn(targetBtn, "gold")
         local tbt = PS.MakeText(targetBtn, "B", 11.5)
         tbt:SetPoint("CENTER", 0, 0)
@@ -1295,6 +1256,7 @@ do
         targetBtn.txt = tbt
         targetBtn:SetScript("OnClick", function()
             local dest = expState.selMeta and expState.selMeta.dest
+            if dest and dest.analysisOnly and not dest.gate then return end
             if dest and dest.gate then
                 TTP.Print(dest.name .. " - " .. dest.gate .. ". Нужны уровень 80 и 64-битный клиент. Сложность 1-4 выбирается у входа.")
                 return
@@ -1306,19 +1268,19 @@ do
         end)
         f.targetBtn = targetBtn
 
-        local selTitle = PS.MakeText(banner, "H", 14, "GameFontHighlight")
-        selTitle:SetPoint("TOPLEFT", selIcon, "TOPRIGHT", 8, -2)
-        selTitle:SetPoint("RIGHT", targetBtn, "LEFT", -8, 0)
-        selTitle:SetJustifyH("LEFT")
-        if selTitle.SetWordWrap then selTitle:SetWordWrap(false) end
-        f.selTitle = selTitle
-
-        local selSub = PS.MakeText(banner, "R", 11.5)
-        selSub:SetPoint("BOTTOMLEFT", selIcon, "BOTTOMRIGHT", 8, 2)
-        selSub:SetPoint("RIGHT", targetBtn, "LEFT", -8, 0)
-        selSub:SetJustifyH("LEFT")
-        if selSub.SetWordWrap then selSub:SetWordWrap(false) end
-        f.selSub = selSub
+        -- Только верхние строки делят место с иконкой и кнопкой цели.
+        local function BannerLine(x, y, role, size, template)
+            local line = PS.MakeText(banner, role, size, template)
+            line:SetPoint("TOPLEFT", x, -y)
+            line:SetJustifyH("LEFT")
+            if line.SetWordWrap then line:SetWordWrap(false) end
+            return line
+        end
+        f.bannerTextWidth = banner:GetWidth() - 48 - 8
+        f.selTitle = BannerLine(48, 4, "H", 14, "GameFontHighlight")
+        f.selInfo = BannerLine(48, 23, "R", 11.5)
+        f.selSub = BannerLine(8, 41, "R", 11.5)
+        f.selSub:SetWidth(banner:GetWidth() - 16)
 
         local rightBox = CreateFrame("Frame", nil, f)
         rightBox:SetPoint("TOPLEFT", banner, "BOTTOMLEFT", 0, -6)
@@ -1346,7 +1308,7 @@ do
             rb:SetScript("OnClick", function()
                 expState.kind = "all"
                 expState.era = "all"
-                expState.diff = 0
+                expState.diff, expState.runZone = 0, nil
                 expState.status = "need"
                 expState.query = ""
                 f._suppressSearch = true
@@ -1453,7 +1415,7 @@ do
                     ap:BuildItemTooltip(GameTooltip, it.id, {
                         link = it.link,
                         zoneId = self.zoneDest and self.zoneDest.attune or nil,
-                        diffMask = it.diffMask,
+                        diffMask = it.diffMask, variants = it.variants,
                         extraLine = ex,
                         hint = "|cff64748bЛКМ: осмотр  |  Shift+ЛКМ: в чат  |  Ctrl+ЛКМ: примерить  |  ПКМ: источник|r",
                     })
@@ -1543,8 +1505,14 @@ do
 
     function TalorianTP_OpenAnalysisForZone(zoneId, zoneName, opts)
         opts = opts or {}
-        local f = CreateAnalysisWindow()
+        if not AP.AddUniqueDrops then
+            TTP.Chat("Для анализа обновите AttuneParser.")
+            return false
+        end
         local dest = FindExplorerDest(zoneId, zoneName)
+        if zoneId and not dest then return false end
+        local f = CreateAnalysisWindow()
+        expState.scope = opts.scope == "account" and "account" or "hero"
         if not dest and not zoneId and TalorianTP_DB and TalorianTP_DB.targetRaid then
             dest = FindExplorerDest(nil, TalorianTP_DB.targetRaid)
         end
@@ -1553,6 +1521,7 @@ do
         expState.era = "all"
         expState.diff = (opts.diffId and opts.diffId > 0) and opts.diffId or 0
         expState.query = opts.query or ""
+        expState.runZone = opts.runLoot and dest and dest.attune or nil
 
         if opts.status then
             expState.status = opts.status
@@ -1560,7 +1529,7 @@ do
             expState.status = "all"
         elseif dest and dest.attune then
             local ap = rawget(_G, "AttuneParser")
-            local za = TTP.GetZoneAnalysisCached(dest, (expState.diff > 0) and expState.diff or nil, ap, nil, false)
+            local za = TTP.GetZoneAnalysisCached(dest, (expState.diff > 0) and expState.diff or nil, ap, nil, false, expState.scope)
             if za and ((za.newCount or 0) + (za.forgeCount or 0)) == 0 then
                 expState.status = "all"
             else
@@ -1582,7 +1551,7 @@ do
 
         if f.searchEdit then
             f._suppressSearch = true
-            f.searchEdit:SetText(expState.query)
+            if f.searchEdit:GetText() ~= expState.query then f.searchEdit:SetText(expState.query) end
             if f.searchPh then
                 if expState.query ~= "" then f.searchPh:Hide() else f.searchPh:Show() end
             end
@@ -1600,10 +1569,18 @@ do
     end
 
     function TalorianTP_ToggleAnalysisWindow()
+        if not AP.NewDropSummary then TTP.Chat("Для анализа обновите AttuneParser.") return end
         local f = CreateAnalysisWindow()
         if f:IsShown() then
             f:Hide()
         else
+            -- При обычном открытии используем текущий выбор ATP, а не режим прошлой ссылки.
+            local scope = AP.GetSetting and AP:GetSetting("scope") == "account" and "account" or "hero"
+            if expState.scope ~= scope then
+                expState.scope = scope
+                expState.scrollToSel = true
+                f.ResetScrolls()
+            end
             local curTgt = TalorianTP_DB and TalorianTP_DB.targetRaid
             if curTgt then
                 expState.selZoneName = curTgt
@@ -1624,22 +1601,6 @@ do
     local topMode = "new" -- "new" | "forge" | "combined" | "noreq"
     local topRowsData = {}
 
-    local function FindDestByZoneOrName(zoneId, zoneName)
-        if zoneName and zoneName ~= "" then
-            local byName = FindDestByName(zoneName)
-            if byName then return byName end
-        end
-        local pools = { RAID_DESTS, DUNGEONS_WOTLK, DUNGEONS_TBC, DUNGEONS_VANILLA }
-        if zoneId and zoneId > 0 then
-            for _, pool in ipairs(pools) do
-                for _, d in ipairs(pool) do
-                    if d.attune == zoneId then return d end
-                end
-            end
-        end
-        return nil
-    end
-
     local function SelectDestInTalorianUI(dest)
         if not dest then return end
         TalorianTP_SetTarget(dest.name)
@@ -1659,7 +1620,7 @@ do
     end
 
     function TalorianTP_SelectZone(zoneId, zoneName)
-        local dest = FindDestByZoneOrName(zoneId, zoneName)
+        local dest = TTP.TeleportDestination(zoneId, zoneName)
         if not dest then return false end
         SelectDestInTalorianUI(dest)
         local mainUI = NS.GetMainUI and NS.GetMainUI()
@@ -1671,11 +1632,14 @@ do
 
     local topOpt = { wedMode = false, onlyUnlocked = false, wedAutoInit = false, builtKey = nil }
 
-    local function BuildTopRows(forceRebuild, gift)
+    local function BuildTopRows(forceRebuild, gift, run)
         local ap = AP
         if ap.IsAttuneReady then ap:IsAttuneReady() end
+        local scope = run and ap:GetSetting("scope") or "hero"
+        local diff = run and tonumber(ap:GetSetting("diffFilter")) or 0
         local buildKey = table.concat({
-            tostring(topMode or "all"),
+            tostring(topMode or "all"), run and run.key or "", scope, diff,
+            tostring(run and ap:GetSetting("excludeGreen")), tostring(run and ap:GetSetting("excludeHeavyQuests")),
             tostring(topOpt.wedMode),
             tostring(topOpt.onlyUnlocked),
             tostring(gift and gift.isThursday == true),
@@ -1690,11 +1654,11 @@ do
         topRowsData = {}
 
         if topMode == "noreq" and ap.GetNoReqLevelItems then
-            local nr = ap:GetNoReqLevelItems({ scope = "hero" })
+            local nr = ap:GetNoReqLevelItems({ scope = "hero", unlockedOnly = topOpt.onlyUnlocked })
             local function pushGroup(items, isNewGrp)
                 for _, it in ipairs(items or {}) do
                     local zName = ""
-                    local zDest = (it.primaryZone and it.primaryZone > 0) and FindDestByZoneOrName(it.primaryZone, nil) or nil
+                    local zDest = (it.primaryZone and it.primaryZone > 0) and TTP.TeleportDestination(it.primaryZone, nil) or nil
                     if zDest then
                         zName = zDest.name
                     elseif it.primaryZone and it.primaryZone > 0 and ap.Data and ap.Data.Zones and ap.Data.Zones[it.primaryZone] then
@@ -1735,40 +1699,53 @@ do
             pushGroup(nr.newItems, true)
             pushGroup(nr.forgeItems, false)
         elseif ap.GetRecommendations then
-            local effMode = (topOpt.wedMode and topMode ~= "noreq") and "wednesday" or topMode
+            if not ap.GainText then return end
+            local effMode = (not run and topOpt.wedMode and topMode ~= "noreq") and "wednesday" or topMode
             local recs = ap:GetRecommendations({
-                mode = effMode,
+                mode = effMode, scope = scope, runContext = run,
+                diffId = diff > 0 and diff or nil,
                 onlyInstances = true,
-                limit = 45,
-                lockedZones = ap.GetLockedZonesMap and ap:GetLockedZonesMap() or nil,
+                limit = run and 0 or 45,
+                lockedZones = not run and ap.GetLockedZonesMap and ap:GetLockedZonesMap() or nil,
                 unlockedOnly = topOpt.onlyUnlocked,
             })
-            local expLabels = { [1] = "Classic", [2] = "TBC", [3] = "WotLK", [4] = "MoP" }
+            local expLabels = AP.Rules.Eras
             for idx, z in ipairs(recs) do
-                local dest = FindDestByZoneOrName(z.zoneId, z.zoneName)
+                local dest = TTP.TeleportDestination(z.zoneId, nil)
                 local typeLbl = z.isRaid and "Рейд" or "Подземелье"
                 local expLbl = expLabels[z.exp] or ""
                 local cdTag = z.isLocked and "|cffff6060[КД]|r " or ""
                 local rightMain = string.format("|cff40ff40Новых: %d|r  |  |cffffd200Ковка: %d|r", z.newCount or 0, z.forgeCount or 0)
-                local stGain = (topMode == "new") and (z.newMaxStats or 0)
-                    or (topMode == "forge") and (z.forgeRemainStats or 0)
+                local stGain = (effMode == "new") and (z.newMaxStats or 0)
+                    or (effMode == "forge") and (z.forgeRemainStats or 0)
                     or (z.totalRemainStats or 0)
                 table.insert(topRowsData, {
                     kind = "zone",
                     rank = idx,
                     zoneId = z.zoneId,
                     zoneName = z.zoneName or ("Зона " .. z.zoneId),
-                    subLabel = cdTag .. (expLbl ~= "" and (expLbl .. " - ") or "") .. typeLbl,
-                    rightMain = rightMain,
-                    statsText = "+" .. FormatStatValue(stGain) .. " статов",
+                    subLabel = cdTag .. (run and ap.Run.Mode(z) or (expLbl ~= "" and (expLbl .. " - ") or "") .. typeLbl),
+                    rightMain = run and ("Вещей: " .. ap.Run.Drops(z.run)) or rightMain,
+                    status = (run or effMode == "wednesday") and "need" or effMode,
+                    statsText = run and ap.Run.Gain(z.run) or z.progressReady == false and "Загрузка..." or ("+" .. AP.GainText(stGain,
+                        effMode == "new" and z.newHigh or effMode == "forge" and z.forgeHigh or z.totalHigh)),
                     gate = ap.Data.Zones[z.zoneId] and ap.Data.Zones[z.zoneId].gate,
                     dest = dest,
                     za = z,
-                    icon = dest and ResolveIcon(dest.icon) or "Interface\\Icons\\INV_Misc_Map_01",
+                    icon = dest and dest.icon and ResolveIcon(dest.icon) or ap:GetZoneIcon(z.zoneId, z.isRaid, true),
                 })
             end
         end
         topOpt.builtKey = buildKey
+    end
+
+    local function ShowRunTooltip(row)
+        local data = row.rowData
+        PS.AnchorSideTooltip(GameTooltip, row, topFrame)
+        GameTooltip:ClearLines()
+        GameTooltip:SetText(data.zoneName)
+        AP.Run.Tooltip(GameTooltip, data.za)
+        GameTooltip:Show()
     end
 
     local function RefreshTopDisplay(forceRebuild)
@@ -1779,7 +1756,8 @@ do
             topOpt.wedAutoInit = true
             topOpt.wedMode = true
         end
-        BuildTopRows(forceRebuild, gift)
+        local run = topMode == "run" and ap.Run.Context(gift)
+        BuildTopRows(forceRebuild, gift, run)
 
         if ap and ap.TIER_PCT then
             local tp = ap.TIER_PCT
@@ -1790,8 +1768,8 @@ do
                 catText = string.format(" | Каталог: |cffffffff%d/%d|r (Акк:%d Г:%d)", cat.doneBase or 0, cat.totalBase or 0, cat.acc or 0, cat.hero or 0)
             end
             local msText = ""
-            if ms and (ms.claimable or 0) > 0 then
-                msText = string.format(" | |cff40ff40Наград вех: %d!|r", ms.claimable)
+            if ms and (ms.batchCount or 0) > 0 then
+                msText = string.format(" | |cff40ff40Можно забрать %d нагр.|r", ms.batchCount)
             elseif ms and ms.loaded and ms.nextNeed then
                 msText = string.format(" | Веха: %d/%d", ms.done or 0, ms.nextNeed)
             end
@@ -1801,7 +1779,7 @@ do
             ))
             if topFrame.claimBtn then
                 if ms and (ms.claimable or 0) > 0 then
-                    topFrame.claimBtn.txt:SetText(string.format("|cff40ff40Забрать вехи (%d)|r", ms.claimable))
+                    topFrame.claimBtn.txt:SetText(string.format("|cff40ff40Забрать вехи (%d)|r", ms.batchCount or ms.claimable))
                     topFrame.claimBtn:Show()
                 else
                     topFrame.claimBtn:Hide()
@@ -1811,6 +1789,10 @@ do
             topFrame.subNote:SetText("|cffff5555Модуль AttuneParser не загружен.|r")
         end
 
+        if run then
+            topFrame.subNote:SetText(ap:IsAttuneReady() and ("Соло  |  " .. ap.Run.Label(run)
+                .. "  |  ПКМ по вкладке: сложность  |  Shift+ПКМ: авто") or "Загружается прогресс поглощения...")
+        end
         if topFrame.UpdateGiftBar then
             topFrame.UpdateGiftBar(gift)
         end
@@ -1828,6 +1810,7 @@ do
         for i = 1, numRows do
             local r = rows[i]
             local row = topRowsData[i + offset]
+            local before = r.rowData
             if row then
                 r.rowData = row
                 r.icon:SetTexture(row.icon or "Interface\\Icons\\INV_Misc_QuestionMark")
@@ -1846,6 +1829,9 @@ do
             else
                 r.rowData = nil
                 r:Hide()
+            end
+            if ap and ap.Run and ap.Run.RefreshTooltip then
+                ap.Run.RefreshTooltip(r, before and before.za, row and row.za, ShowRunTooltip)
             end
         end
     end
@@ -1972,7 +1958,7 @@ do
         wedBtn:SetScript("OnEnter", function(self)
             GameTooltip:SetOwner(self, "ANCHOR_TOP")
             GameTooltip:AddLine("Приоритет под «Дар Среды»", 0.73, 0.48, 0.91)
-            GameTooltip:AddLine("Поднимает инсты с максимальным числом недокованных вещей (не на Титанике) и без КД для ловли высокой ковки с дропа.", 0.9, 0.9, 0.9, true)
+            GameTooltip:AddLine("Выше в списке места, где больше новых вещей и незавершённой ковки. Сохранение снижает приоритет. Это порядок поиска, а не процент выпадения.", 0.9, 0.9, 0.9, true)
             GameTooltip:Show()
         end)
         wedBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
@@ -2002,7 +1988,7 @@ do
             local sp = ap.GetPlayerSpecInfo and ap:GetPlayerSpecInfo() or nil
             local as = ap.GetAutoSwapSummary and ap:GetAutoSwapSummary() or nil
             GameTooltip:SetOwner(self, "ANCHOR_TOP")
-            GameTooltip:AddLine(g and g.active and (g.name .. " (ост. " .. (g.remText or "?") .. ")") or "Дар недели не активен", 0.38, 0.75, 0.98)
+            GameTooltip:AddLine(g and g.active and (g.name .. " (до смены дня " .. (g.remText or "?") .. ")") or "Дар недели не активен", 0.38, 0.75, 0.98)
             if g and g.desc and g.desc ~= "" then
                 GameTooltip:AddLine(g.desc, 1, 0.85, 0.3, true)
             end
@@ -2010,20 +1996,21 @@ do
                 GameTooltip:AddLine(" ")
                 GameTooltip:AddDoubleLine("Запасы ковки:", string.format("Мерцающая: %d  Пылающая: %d  Астральная: %d  Сундуки: %d", stk.dustEpic or 0, stk.dustLeg or 0, stk.dustTit or 0, stk.titanBoxes or 0), 0.85, 0.85, 0.85, 1, 1, 1)
                 if (stk.epicToLeg or 0) > 0 or (stk.craftableTit or 0) > 0 then
-                    GameTooltip:AddDoubleLine("Обмен пыли 3:1:", string.format("->Пылающая:+%d, ->Астральная:+%d (Всего Титаническая: %d)", stk.epicToLeg or 0, stk.craftableTit or 0, stk.totalTitPotential or 0), 0.8, 0.85, 0.95, 0.3, 1, 0.85)
+                    GameTooltip:AddDoubleLine(string.format("Пыль %d:1 и %d:1", stk.rate1, stk.rate2), string.format("->Пылающая:+%d, ->Астральная:+%d (Всего Титаническая: %d)", stk.epicToLeg or 0, stk.craftableTit or 0, stk.totalTitPotential or 0), 0.8, 0.85, 0.95, 0.3, 1, 0.85)
                 end
                 if (stk.frostEmblem or 0) > 0 or (stk.frostFromLowerEmblems or 0) > 0 then
                     GameTooltip:AddDoubleLine("Эмблемы Льда:", string.format("%d (+%d из низших эмблем = %d)", stk.frostEmblem or 0, stk.frostFromLowerEmblems or 0, stk.totalFrostPotential or 0), 0.8, 0.85, 0.95, 0.65, 0.85, 1)
                 end
             end
             if eq then
-                local multStr = (math.floor((eq.xpMult or 1) * 100 + 0.5) % 100 == 0)
-                    and string.format("x%d", math.floor((eq.xpMult or 1) + 0.5))
-                    or string.format("x%.2f", eq.xpMult or 1)
-                local gSuffix = ((eq.guildPct or 0) > 0) and string.format(", Ги+%d%%", eq.guildPct) or ""
-                GameTooltip:AddDoubleLine("Надето в прокачке:", string.format("%d предм. (опыт %s%s, ~%d об. / %d данж-кв.)", eq.count or 0, multStr, gSuffix, eq.questsToFinishAllNormal or 0, eq.questsToFinishAllDungeon or 0), 0.85, 0.85, 0.85, 0.4, 1, 0.5)
-                if (eq.professionPct or 0) > 0 then
-                    GameTooltip:AddLine("Чутьё эссенций +" .. eq.professionPct .. "% уже учтено", 0.4, 1, 0.5)
+                GameTooltip:AddDoubleLine("Надето в прокачке:", tostring(eq.count or 0), 0.85, 0.85, 0.85, 0.4, 1, 0.5)
+                if eq.guildKnown then
+                    GameTooltip:AddLine(string.format("Каждая вещь получит до %d опыта за обычное задание, до %d в подземелье.",
+                        eq.normalXP, eq.dungeonXP), 0.4, 1, 0.5, true)
+                    GameTooltip:AddLine(string.format("Осталось %d обычных заданий или %d в подземельях.",
+                        eq.questsToFinishAllNormal, eq.questsToFinishAllDungeon), 0.85, 0.85, 0.85, true)
+                else
+                    GameTooltip:AddLine("Ждём данные о бонусе гильдии.", 1, 0.8, 0.3)
                 end
                 if eq.worldLocked80 then
                     local wlN = tonumber(eq.worldLocked80Count) or 0
@@ -2048,6 +2035,7 @@ do
         giftBar:SetScript("OnLeave", function() GameTooltip:Hide() end)
 
         f.UpdateGiftBar = function(gift)
+            if topMode == "run" then wedBtn:Hide() else wedBtn:Show() end
             PaintFilterPills()
             local ap = rawget(_G, "AttuneParser")
             local stk = (ap and ap.GetForgeMaterialStock) and ap:GetForgeMaterialStock() or nil
@@ -2061,7 +2049,7 @@ do
                 elseif gift.isSaturday then
                     extra = string.format(" (опыт x%d)", gift.xpMult or 2)
                 elseif gift.remText then
-                    extra = " (" .. gift.remText .. ")"
+                    extra = " (до смены дня " .. gift.remText .. ")"
                 end
                 giftTxt:SetText(gCol .. (gift.name or "Дар дня") .. "|r" .. extra .. stkStr)
             else
@@ -2079,6 +2067,11 @@ do
             { id = "combined", label = "Общий топ" },
             { id = "noreq",    label = "Вещи без ур. (1 ур.)" },
         }
+        if AP and AP.Run then
+            modeDefs[4].label = "С 1-го ур."
+            modeDefs[5] = { id = "run", label = "За проход" }
+        end
+        local tabStep = math.floor((648 + 4) / #modeDefs)
         local mBtns = {}
         local function UpdateTopModeButtons()
             for _, b in ipairs(mBtns) do
@@ -2094,7 +2087,7 @@ do
         local mx = 0
         for _, md in ipairs(modeDefs) do
             local mb = CreateFrame("Button", nil, tabBar)
-            mb:SetSize(159, 22)
+            mb:SetSize(tabStep - 4, 22)
             mb:SetPoint("LEFT", mx, 0)
             PS.StyleBtn(mb, "dark")
             local mt = mb:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
@@ -2102,7 +2095,12 @@ do
             mt:SetText(md.label)
             mb.txt = mt
             mb.modeId = md.id
-            mb:SetScript("OnClick", function()
+            if md.id == "run" then
+                mb:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+                f.runButton = mb
+            end
+            mb:SetScript("OnClick", function(_, button)
+                if md.id == "run" then AP.Run.Click(button) end
                 topMode = md.id
                 UpdateTopModeButtons()
                 if f.scrollFrame then f.scrollFrame.offset = 0; f.scrollFrame._offset = 0 end
@@ -2110,15 +2108,22 @@ do
                 RefreshTopDisplay()
             end)
             mb:SetScript("OnEnter", function(self)
+                if self.modeId == "run" then
+                    GameTooltip:SetOwner(self, "ANCHOR_TOP")
+                    GameTooltip:SetText("За проход")
+                    AP.Run.Help(GameTooltip)
+                    GameTooltip:Show()
+                end
                 if self.modeId ~= topMode then
                     self.txt:SetTextColor(1, 0.94, 0.75, 1)
                 end
             end)
-            mb:SetScript("OnLeave", function()
+            mb:SetScript("OnLeave", function(self)
+                if self.modeId == "run" then GameTooltip:Hide() end
                 UpdateTopModeButtons()
             end)
             table.insert(mBtns, mb)
-            mx = mx + 163
+            mx = mx + tabStep
         end
         UpdateTopModeButtons()
 
@@ -2163,13 +2168,13 @@ do
 
             local rtitle = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
             rtitle:SetPoint("LEFT", ric, "RIGHT", 6, 0)
-            rtitle:SetPoint("RIGHT", r, "RIGHT", -235, 0)
+            rtitle:SetPoint("RIGHT", r, "RIGHT", -284, 0)
             rtitle:SetJustifyH("LEFT")
             if rtitle.SetWordWrap then rtitle:SetWordWrap(false) end
             r.title = rtitle
 
             local rmain = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-            rmain:SetPoint("RIGHT", r, "RIGHT", -102, 0)
+            rmain:SetPoint("RIGHT", r, "RIGHT", -118, 0)
             rmain:SetJustifyH("RIGHT")
             r.rightMain = rmain
 
@@ -2178,10 +2183,14 @@ do
             rstats:SetJustifyH("RIGHT")
             r.rightStats = rstats
 
-            r:SetScript("OnClick", function(self)
+            r:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+            r:SetScript("OnClick", function(self, button)
                 local rd = self.rowData
-                if rd and rd.gate then
-                    TalorianTP_OpenAnalysisForZone(rd.zoneId, rd.zoneName)
+                if rd and rd.kind == "zone" and (button == "RightButton" or not rd.dest or rd.gate) then
+                    TalorianTP_OpenAnalysisForZone(rd.zoneId, rd.zoneName, {
+                        status = rd.status, scope = rd.za and rd.za.scope,
+                        diffId = rd.za and rd.za.run and rd.za.run.mode, runLoot = rd.za and rd.za.run ~= nil,
+                    })
                 elseif rd and rd.dest then
                     SelectDestInTalorianUI(rd.dest)
                 elseif rd and rd.kind == "zone" then
@@ -2192,6 +2201,7 @@ do
                 local rd = self.rowData
                 if not rd then return end
                 self.bg:SetTexture(0.24, 0.20, 0.12, 0.78)
+                if rd.za and rd.za.run then return ShowRunTooltip(self) end
                 PS.AnchorSideTooltip(GameTooltip, self, f)
                 GameTooltip:ClearLines()
                 local ap = rawget(_G, "AttuneParser")
@@ -2247,7 +2257,7 @@ do
                         GameTooltip:AddLine("Дар Четверга: 100% возврат золота торговцу сегодня!", 0.2, 1, 0.4)
                     end
                     if ap and ap.IsItemBlacklisted and ap:IsItemBlacklisted(rd.itemId) then
-                        GameTooltip:AddLine("Предмет в черном списке автопродажи!", 1, 0.4, 0.4)
+                        GameTooltip:AddLine("Предмет в черном списке авторазбора!", 1, 0.4, 0.4)
                     end
                     if rd.dest then
                         GameTooltip:AddLine("Клик: выбрать целью " .. rd.dest.name, 0.2, 1, 0.4)
@@ -2262,9 +2272,14 @@ do
                     local za = rd.za
                     GameTooltip:AddLine(rd.zoneName, 1, 1, 1)
                     GameTooltip:AddLine(rd.subLabel, 0.4, 0.75, 1)
+                    if za.progressReady == false then
+                        GameTooltip:AddLine("Загружается прогресс...", 1, 0.8, 0.3)
+                        GameTooltip:Show()
+                        return
+                    end
                     GameTooltip:AddLine(" ")
-                    GameTooltip:AddDoubleLine("Новые вещи:", string.format("|cff40ff40%d шт.|r (до +%s статов)", za.newCount or 0, FormatStatValue(za.newMaxStats or 0)), 0.9, 0.9, 0.9, 1, 1, 1)
-                    GameTooltip:AddDoubleLine("Ковка до 90%:", string.format("|cffffd200%d шт.|r (+%s статов осталось)", za.forgeCount or 0, FormatStatValue(za.forgeRemainStats or 0)), 0.9, 0.9, 0.9, 1, 1, 1)
+                    GameTooltip:AddDoubleLine("Новые вещи:", string.format("|cff40ff40%d шт.|r (до +%s статов)", za.newCount or 0, AP.GainText(za.newMaxStats, za.newHigh, FormatStatValue)), 0.9, 0.9, 0.9, 1, 1, 1)
+                    GameTooltip:AddDoubleLine("Ковка до 90%:", string.format("|cffffd200%d шт.|r (+%s статов осталось)", za.forgeCount or 0, AP.GainText(za.forgeRemainStats, za.forgeHigh, FormatStatValue)), 0.9, 0.9, 0.9, 1, 1, 1)
                     if za.bestProgressItem then
                         GameTooltip:AddDoubleLine("Почти готово:", string.format("|cffffd200%s (%d%%)|r", za.bestProgressItem.name or "", za.bestProgressItem.pct or 0), 0.85, 0.85, 0.85, 1, 1, 1)
                     end
@@ -2275,7 +2290,7 @@ do
                         GameTooltip:AddLine("Открыть анализ. Вход через NPC " .. rd.gate, 0.2, 1, 0.4)
                     elseif rd.dest then
                         GameTooltip:AddLine(" ")
-                        GameTooltip:AddLine("Клик: выбрать целью в TalorianTP", 0.2, 1, 0.4)
+                        GameTooltip:AddLine("ЛКМ - выбрать целью, ПКМ - показать вещи", 0.2, 1, 0.4)
                     end
                     GameTooltip:Show()
                 end
@@ -2333,6 +2348,7 @@ do
         else
             f:Show()
             RaiseFrameFront(f)
+            if topMode == "run" then AP.Run.Open() end
             RefreshTopDisplay()
             local ap = rawget(_G, "AttuneParser")
             if ap and ap.QueuePriorityZonesSync and topMode ~= "noreq" then

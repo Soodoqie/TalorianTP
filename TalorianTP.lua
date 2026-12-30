@@ -1,5 +1,5 @@
 --[[
-    TalorianTP v4.6.0 (WoW Prime)
+    TalorianTP v4.7.0 (WoW Prime)
     Автоматический телепорт и помощник спутника Талориана.
     Полная поддержка кириллицы UTF-8, навигации по госсип-меню WoW Prime,
     модульной настройки блоков UI и глубокой интеграции с AttuneParser.
@@ -7,6 +7,11 @@
 
 local AP = rawget(_G, "AttuneParser")
 if not AP then return end
+-- Reject incompatible or incomplete ATP before registering events or keys.
+if (tonumber(AP.TTP_API) or 0) < 2 or not (AP.Rules and AP.FillZoneItemRow and AP.BindDifficultyTip) then
+    print("|cffff8040[TalorianTP]|r Сначала обновите AttuneParser, затем TalorianTP. Полностью закройте игру и запустите её снова.")
+    return
+end
 
 TalorianTP = TalorianTP or {}
 TalorianTP._ns = TalorianTP._ns or {}
@@ -26,9 +31,9 @@ TalorianTP.ClampTwoDiffMask = AP.ClampTwoDiffMask
 TalorianTP.IsServerAddonMsg = AP.IsServerAddonMsg
 TalorianTP_DB = TalorianTP_DB or {}
 
-local TALORIAN_VERSION = "4.6.0"
+local TALORIAN_VERSION = "4.7.0"
 TalorianTP.VERSION = TALORIAN_VERSION
-TalorianTP.VERSION_SIG = "fPYRZDCSvJU2HghCaMehvTz71szIUQCiSEu3vbQPlVmdaDJ3_D3zGkwQFeIGAvetnlaOikjpN_Xg2glKyEpDHziBHHtPMTfiVKrKLKohodwhjF1RI2YA1ixBOsUN_LTv5Rq9kPsrOkTDKvYX15fPHsjCo91wt23oMivUrf1YAMY"
+TalorianTP.VERSION_SIG = "ggl3-TfalORJHwynfuPI5WMvUE9ksjHX_jnsGVjpEgyQ5Qp9UjzrzlTM0aBCjXW1n805CeHCNyYE3XppWmHWCFpBSRa0m0gXaKsMPCO_ixMx9GRUi5CW9p4LVNQuddldEvmtGlsMdtB623FJb3wfGuumAIZpAm0XEjHo7kXn87g"
 TalorianTP.GITHUB_URL = "https://github.com/Soodoqie/TalorianTP/releases/latest"
 TalorianTP.RELEASES_URL = TalorianTP.GITHUB_URL
 TalorianTP.TELEGRAM_URL = "https://t.me/sodooqie"
@@ -43,7 +48,6 @@ local mainUI = nil
 local noticeFrame = nil
 local eventFrame = CreateFrame("Frame", "TalorianEventFrame", UIParent)
 local AfterOnce = AP.AfterOnce or AP.After
-local confirmTimer = 0
 local ICON_DIAMOND = "|TInterface\\TargetingFrame\\UI-RaidTargetingIcon_3:14:14:0:0|t"
 local targetPollTimer = 0
 local targetPollElapsed = 0
@@ -57,7 +61,7 @@ BINDING_NAME_TALORIAN_TP_ICC = "Цель: Цитадель Ледяной Кор
 BINDING_NAME_TALORIAN_TP_TOC = "Цель: Испытание крестоносца"
 BINDING_NAME_TALORIAN_TP_RS = "Цель: Рубиновое святилище"
 BINDING_NAME_TALORIAN_TP_NAXX = "Цель: Наксрамас"
-BINDING_NAME_TALORIAN_RESET_CD = "Сбросить все КД (.in un all)"
+BINDING_NAME_TALORIAN_RESET_CD = "Сбросить все КД за золото (с подтверждением)"
 BINDING_NAME_TALORIAN_MODE_BUFF = "Режим: Баффер"
 BINDING_NAME_TALORIAN_MODE_BANK = "Режим: Банк"
 
@@ -133,7 +137,7 @@ local DUNGEONS_TBC = {
     { name = "Аукенайские гробницы",        short = "Аук", exp = "TBC", isRaid = false, achieve = 654, attune = 3790, icon = "Achievement_Boss_Exarch_Maladaar", aliases = {"аукенайские гробницы", "аукенай", "аук"} },
     { name = "Сетеккские залы",             short = "Сетек",exp = "TBC", isRaid = false, achieve = 655, attune = 3791, icon = "Achievement_Boss_TalonKingIkiss", aliases = {"сетеккские залы", "сетекк", "сетекки"} },
     { name = "Темный лабиринт",             short = "ТЛ",  exp = "TBC", isRaid = false, achieve = 656, attune = 3789, icon = "Achievement_Boss_Murmur", aliases = {"темный лабиринт", "лабиринт", "тл"} },
-    { name = "Старые предгорья Хилсбрада",  short = "ПВ1", exp = "TBC", isRaid = false, achieve = 657, attune = 2367, icon = "Achievement_Boss_EpochHunter", aliases = {"старые предгорья хилсбрада", "предгорья хилсбрада", "дарнхольд", "побег из дарнхольда", "пв1"} },
+    { name = "Старые предгорья Хилсбрада",  short = "ПВ1", exp = "TBC", isRaid = false, achieve = 657, attune = 2367, icon = "Achievement_Boss_EpochHunter", aliases = {"старые предгорья хилсбрада", "предгорья хилсбрада", "дарнхольд", "побег из дарнхольда", "пещеры времени хилсбрад", "пв1"} },
     { name = "Черные топи",                 short = "ЧТ",  exp = "TBC", isRaid = false, achieve = 658, attune = 2366, icon = "Achievement_Boss_Aeonus_01", aliases = {"черные топи", "открытие темного портала", "чт"} },
     { name = "Ботаника",                    short = "Бот", exp = "TBC", isRaid = false, achieve = 659, attune = 3847, icon = "Achievement_Boss_WarpSplinter", aliases = {"ботаника", "бот"} },
     { name = "Механар",                     short = "Мех", exp = "TBC", isRaid = false, achieve = 660, attune = 3849, icon = "Achievement_Boss_PathaleonTheCalculator", aliases = {"механар", "мех"} },
@@ -157,8 +161,8 @@ local DUNGEONS_VANILLA = {
     { name = "Мародон",                     short = "Мар",  exp = "Classic", isRaid = false, achieve = 639, attune = 2100, icon = "Achievement_Boss_PrincessTheradras", aliases = {"мародон", "мар"} },
     { name = "Затонувший храм",             short = "ЗХ",   exp = "Classic", isRaid = false, achieve = 640, attune = 1417, icon = "Achievement_Boss_ShadeOfEranikus", aliases = {"затонувший храм", "храм аталай", "зх"} },
     { name = "Глубины Черной горы",         short = "БРД",  exp = "Classic", isRaid = false, achieve = 641, attune = 1584, icon = "Achievement_Boss_EmperorDagranThaurissan", aliases = {"глубины черной горы", "брд"} },
-    { name = "Нижняя часть пика Черной горы", short = "ЛБРС", exp = "Classic", isRaid = false, achieve = 642, attune = 1583, icon = "Achievement_Boss_Overlord_Wyrmthalak", aliases = {"нижняя часть пика черной горы", "нижняя часть черной горы", "лбрс"} },
-    { name = "Верхняя часть пика Черной горы", short = "УБРС", exp = "Classic", isRaid = false, achieve = 1307, attune = 1583, icon = "Achievement_Boss_GeneralDrakkisath", aliases = {"верхняя часть пика черной горы", "вершина черной горы", "убрс"} },
+    { name = "Нижняя часть пика Черной горы", short = "ЛБРС", exp = "Classic", isRaid = false, achieve = 642, attune = 1583, icon = "Achievement_Boss_Overlord_Wyrmthalak", aliases = {"нижняя часть пика черной горы", "нижняя часть черной горы", "пик черной горы", "лбрс"} },
+    { name = "Верхняя часть пика Черной горы", short = "УБРС", exp = "Classic", isRaid = false, achieve = 1307, attune = 1583, icon = "Achievement_Boss_GeneralDrakkisath", aliases = {"верхняя часть пика черной горы", "вершина черной горы", "пик черной горы", "убрс"} },
     { name = "Некроситет",                  short = "Некро",exp = "Classic", isRaid = false, achieve = 643, attune = 2057, icon = "INV_Misc_Book_11", aliases = {"некроситет", "некро"} },
     { name = "Стратхольм",                  short = "Страт1",exp = "Classic", isRaid = false, achieve = 644, attune = 2017, icon = "Achievement_Zone_EasternPlaguelands", aliases = {"стратхольм", "страт"} },
     { name = "Забытый Город",               short = "ДМ",   exp = "Classic", isRaid = false, achieve = 645, attune = 2557, icon = "Achievement_Zone_Feralas", aliases = {"забытый город", "дирмаул", "дм"} },
@@ -249,10 +253,13 @@ do
         return (nm or "player") .. "@" .. (rm or "Realm")
     end
 
-    local function SnapshotZoneResult(za)
+    local function SnapshotZoneResult(za, atlasRevision)
         if not za or not za.totalPool or za.totalPool <= 0 then return nil end
         local snap = {
-            v = 2,
+            v = 3, atlas = atlasRevision,
+            ni = za.newImmediateStats, nm = za.newMaxStats, fr = za.forgeRemainStats,
+            ih = za.immediateHigh, nh = za.newHigh, fh = za.forgeHigh, th = za.totalHigh,
+            ft = za.forgeByTier,
             t = za.totalPool,
             c = za.completedCount or 0,
             n = za.newCount or 0,
@@ -275,7 +282,10 @@ do
                     bestProgressPct = b.bestProgressPct or 0,
                     newCount = b.newCount or 0,
                     forgeCount = b.forgeCount or 0,
-                    remainStats = b.remainStats or 0,
+                    remainStats = b.remainStats, remainHigh = b.remainHigh,
+                    newImmediateStats = b.newImmediateStats, immediateHigh = b.immediateHigh,
+                    newMaxStats = b.newMaxStats, newHigh = b.newHigh,
+                    forgeRemainStats = b.forgeRemainStats, forgeHigh = b.forgeHigh, forgeByTier = b.forgeByTier,
                 }
             end
         end
@@ -293,7 +303,10 @@ do
             forgeCount = (s.f or 0) + (s.v and 0 or (s.rf or 0)),
             randomSuffixNew = s.rn or 0,
             randomSuffixForge = s.rf or 0,
-            totalRemainStats = s.rs or 0,
+            totalRemainStats = s.v == 3 and s.rs or nil, totalHigh = s.th,
+            newImmediateStats = s.ni, newMaxStats = s.nm, forgeRemainStats = s.fr,
+            immediateHigh = s.ih, newHigh = s.nh, forgeHigh = s.fh, forgeByTier = s.ft,
+            progressReady = false,
             maxDiffs = s.md or 1,
             isSingleDiff = s.sd and true or false,
             modeAvailable = (s.ma ~= false),
@@ -302,7 +315,8 @@ do
         }
     end
 
-    function TalorianTP.GetZoneAnalysisCached(dest, diffId, ap, reqMap, allowSnapshot)
+    function TalorianTP.GetZoneAnalysisCached(dest, diffId, ap, reqMap, allowSnapshot, scope, runZone)
+        scope = scope == "account" and "account" or "hero"
         if not (dest and dest.attune) then return nil end
         ap = ap or rawget(_G, "AttuneParser")
         if not (ap and ap.GetZoneAnalysis) then return nil end
@@ -318,18 +332,23 @@ do
 
         local exclGreen = (ap.GetSetting ~= nil) and (ap:GetSetting("excludeGreen") == true)
         local exclHeavy = (not ap.GetSetting) or ap:GetSetting("excludeHeavyQuests") ~= false
+        -- Forecast details use the server loot table, never an Atlas snapshot.
+        if runZone == dest.attune and ap.Run then
+            return ap:GetZoneAnalysis(dest.attune, {scope=scope, diffId=diffId, runLoot=true,
+                excludeGreen=exclGreen, excludeHeavyQuests=exclHeavy})
+        end
         -- Previous snapshots were always computed with heavy quests excluded.
         diffId = tonumber(diffId)
         if not (diffId and diffId >= 1 and diffId <= 4 and diffId == math.floor(diffId)) then diffId = nil end
         local known = ap.Data and ap.Data.Zones and ap.Data.Zones[dest.attune]
         -- reqMap is the caller's output indexed by zone. Only ck identifies a calculation.
         local ck = tostring(dest.attune) .. ":" .. tostring(diffId or 0)
-            .. (exclGreen and ":ng" or "") .. (exclHeavy and "" or ":quests")
+            .. (exclGreen and ":ng" or "") .. (exclHeavy and "" or ":quests") .. (scope == "account" and ":account" or "")
         local roster = ap.serverZoneItems and ap.serverZoneItems[dest.attune]
         if allowSnapshot and not apReady and not roster and TalorianTP_DB and type(TalorianTP_DB.zoneCache) == "table" then
             local charBucket = TalorianTP_DB.zoneCache[GetTtpCharKey()]
             local snap = type(charBucket) == "table" and charBucket[ck] or nil
-            if snap then
+            if type(snap) == "table" and snap.atlas == (ap.Data and ap.Data.atlasRevision) then
                 local hyd = HydrateZoneSnapshot(snap)
                 if reqMap then reqMap[dest.attune] = hyd end
                 return hyd
@@ -343,7 +362,7 @@ do
         end
         if reqMap then reqMap[dest.attune] = nil end
         local za = ap:GetZoneAnalysis(dest.attune, { diffId = diffId, isRaid = dest.isRaid, exp = dest.exp,
-            scope = "hero", excludeHeavyQuests = exclHeavy, excludeGreen = exclGreen })
+            scope = scope, excludeHeavyQuests = exclHeavy, excludeGreen = exclGreen })
         if za then
             if known then ttpZaMem[ck] = za end
             if reqMap then reqMap[dest.attune] = za end
@@ -351,7 +370,7 @@ do
                 TalorianTP_DB.zoneCache = TalorianTP_DB.zoneCache or {}
                 local cKey = GetTtpCharKey()
                 TalorianTP_DB.zoneCache[cKey] = TalorianTP_DB.zoneCache[cKey] or {}
-                TalorianTP_DB.zoneCache[cKey][ck] = SnapshotZoneResult(za)
+                TalorianTP_DB.zoneCache[cKey][ck] = SnapshotZoneResult(za, ap.Data and ap.Data.atlasRevision)
             end
         end
         return za
@@ -434,80 +453,16 @@ local function SameRaidLocks(previous, current)
     return true
 end
 local function RefreshRaidLocks()
-    local names, byDiff = {}, {}
-    local num = GetNumSavedInstances()
-    for i = 1, num do
-        local name, _, reset, difficulty, locked, extended, _, isRaid, maxPlayers = GetSavedInstanceInfo(i)
-        if name and (locked or extended) and (reset == nil or reset > 0) then
-            local nNorm = TalorianTP_Norm(name)
-            names[nNorm] = true
-            local dMap = byDiff[nNorm]
-            if not dMap then dMap = {}; byDiff[nNorm] = dMap end
-            local dNum = tonumber(difficulty) or 0
-            local mp = tonumber(maxPlayers) or 0
-            if isRaid or mp >= 10 then
-                -- Trial of the Crusader has 4 separate lockouts (10N/25N/10H/25H) in 3.3.5a; ICC/RS/Ulduar share 10N+10H and 25N+25H.
-                if nNorm:find("испытание крестоносца", 1, true) and dNum >= 1 and dNum <= 4 then
-                    dMap[dNum] = true
-                elseif mp == 10 or (mp == 0 and (dNum == 1 or dNum == 3)) then
-                    dMap[1] = true
-                    dMap[3] = true
-                elseif mp == 25 or (mp == 0 and (dNum == 2 or dNum == 4)) then
-                    dMap[2] = true
-                    dMap[4] = true
-                else
-                    dMap.any = true
-                end
-            else
-                if dNum >= 1 and dNum <= 3 then
-                    dMap[dNum] = true
-                else
-                    dMap.any = true
-                end
-            end
-        end
-    end
+    local byDiff = AP.Rules.ReadLocks()
     if SameRaidLocks(TalorianTP._lockedByDiff, byDiff) then return end
-    lockedInstances, TalorianTP._lockedByDiff = names, byDiff
+    lockedInstances, TalorianTP._lockedByDiff = byDiff, byDiff
     TalorianTP._lockEpoch = (TalorianTP._lockEpoch or 0) + 1
 end
 TalorianTP.RefreshRaidLocks = RefreshRaidLocks
 
 local function IsInstanceLocked(destName, diffId, isRaid, exp, aliases)
-    if not destName then return false end
-    local dNorm = TalorianTP_Norm(destName)
-    local byDiff = TalorianTP._lockedByDiff or {}
-    local useDiff = (diffId ~= nil) and not (isRaid and (exp == "Classic" or exp == "TBC" or exp == "MoP"))
-    local Utf8CharCount = AP.Utf8CharCount
-    local function MatchesDiff(lockName)
-        if not useDiff then return true end
-        local dMap = byDiff[lockName]
-        if not dMap then return true end
-        if dMap.any then return true end
-        return dMap[diffId] == true
-    end
-    local function MatchesName(cand)
-        if not cand or cand == "" then return false end
-        if lockedInstances[cand] and MatchesDiff(cand) then return true end
-        if Utf8CharCount(cand) < 4 then return false end
-        for lockName, _ in pairs(lockedInstances) do
-            local mismatch = (cand == "стратхольм" and lockName:find("очищен", 1, true))
-                or (lockName == "стратхольм" and cand:find("очищен", 1, true))
-            if not mismatch and Utf8CharCount(lockName) >= 4 and (lockName:find(cand, 1, true) or cand:find(lockName, 1, true)) and MatchesDiff(lockName) then
-                return true
-            end
-        end
-        return false
-    end
-    if MatchesName(dNorm) then return true end
-    if type(aliases) == "table" then
-        for _, al in ipairs(aliases) do
-            local aNorm = TalorianTP_Norm(al)
-            -- Exact alias match only: never run substring matching over short/umbrella gossip aliases
-            if aNorm ~= "" and lockedInstances[aNorm] and MatchesDiff(aNorm) then return true end
-        end
-    end
-    return false
+    diffId = AP.Rules.LockMode(diffId, isRaid, exp)
+    return AP.Rules.Locked(lockedInstances, destName, diffId, aliases)
 end
 TalorianTP.IsInstanceLocked = IsInstanceLocked
 
@@ -530,11 +485,45 @@ local function ShowTalorianNotice(msg)
     end
 end
 
+-- PrimeHelper checks this API before installing its compatibility hook.
+-- Only the user's preference persists. The one-shot route is local to this session.
+local TP_INTENT_SEC = 60
+local intentTarget, intentUntil
+
+local function ClearTeleportIntent()
+    intentTarget, intentUntil = nil, nil
+end
+
+function TalorianTP.TeleportArmed()
+    local db = TalorianTP_DB
+    if not db or not db.enabled or (db.mode or "teleport") ~= "teleport" then return false end
+    return db.autoTeleport == true
+        or (intentUntil ~= nil and intentTarget == db.targetRaid and Now() < intentUntil)
+end
+
+function TalorianTP:SetAutoTeleport(on, silent)
+    TalorianTP_DB = TalorianTP_DB or {}
+    on = on == true
+    TalorianTP_DB.autoTeleport = on
+    ClearTeleportIntent()
+    if mainUI and mainUI.UpdateSettingsUI then mainUI:UpdateSettingsUI() end
+    if mainUI and mainUI.UpdateHeaderTarget then mainUI:UpdateHeaderTarget() end
+    if self._RefreshPrimeHub then self._RefreshPrimeHub() end
+    if not silent then
+        self.Print(on and "Автотелепорт включён. В режиме телепорта клик по Талориану повторяет маршрут."
+            or "Автотелепорт выключен. Для разового переноса выберите место в /ttp.")
+    end
+    return TalorianTP_DB.autoTeleport
+end
+
 local function BuildActionNoticeText()
     local k = TalorianTP_DB and TalorianTP_DB.interactKey or "ъ"
     local targetName = TalorianTP_DB and TalorianTP_DB.targetRaid or "Цитадель Ледяной Короны"
     local mode = TalorianTP_DB and TalorianTP_DB.mode or "teleport"
     local markIcon = (TalorianTP_DB and TalorianTP_DB.autoMarkDiamond == false) and "" or (" " .. ICON_DIAMOND)
+    if mode == "teleport" and not TalorianTP.TeleportArmed() then
+        return "ПКМ по Талориану" .. markIcon .. " откроет меню. Для телепорта выберите место в |cffffd200/ttp|r."
+    end
     if mode == "teleport" and targetName ~= "" then
         return "Выбрано: |cffffd200" .. targetName .. "|r! Нажмите ПКМ на Талориана" .. markIcon .. " или клавишу бинда [|cffffffff" .. k .. "|r]"
     else
@@ -1019,10 +1008,10 @@ function TalorianTP:SetAutoMarkDiamond(on, silent)
 end
 
 local SummonTalorianIfNeeded
-local manualBufferUntil, manualBufferActive, pendingBuffUntil, pendingBuffReason
+local manualBufferUntil, manualBufferActive, pendingBuffUntil, pendingBuffReason, pendingNativeFx
 
 local function CancelPendingBuff()
-    pendingBuffUntil, pendingBuffReason = nil, nil
+    pendingBuffUntil, pendingBuffReason, pendingNativeFx = nil, nil, nil
     if AP.Cancel then AP.Cancel("ttp_buf_autocast") end
 end
 
@@ -1072,9 +1061,27 @@ local function FinishSummonBuff()
         return
     end
     if Now() > pendingBuffUntil then
+        if not pendingNativeFx then TalorianTP.Print("Призыв Талориана не подтверждён. Бафф не запрошен.") end
         CancelPendingBuff()
-        TalorianTP.Print("Призыв Талориана не подтверждён. Бафф не запрошен.")
     elseif IsTalorianSummoned() then
+        -- Custom_Talorian sends "summoned" 2.3 s after the successful cast.
+        -- Wait for that actual packet, not just the optional client event.
+        local tal = sc and sc.tal
+        if tal and tal.loaded and tal.auto and tal.pendingAuto == nil and AP.RecentCommand then
+            local elapsed = Now() - lastSummonTime
+            if AP:RecentCommand("ACMSG_TALORIAN", "summoned", elapsed) then
+                CancelPendingBuff()
+                TalorianTP._lastBufferAutoCastAt = Now()
+                return
+            end
+            -- The same handler schedules fx first, then summoned 2 s later.
+            -- A late cast must not race the fallback intended for older clients.
+            pendingNativeFx = pendingNativeFx or AP:RecentCommand("ACMSG_TALORIAN", "fx", elapsed)
+            if pendingNativeFx or elapsed < 3.4 then
+                AP.After(0.2, FinishSummonBuff, "ttp_buf_autocast")
+                return
+            end
+        end
         CancelPendingBuff()
         if SendTalBuffPacket() then TalorianTP._lastBufferAutoCastAt = Now() end
     else
@@ -1102,6 +1109,7 @@ function TalorianTP:TriggerBufferAutoCast(reason, skipSummon)
     if TalorianTP._lastBufferAutoCastAt and (now - TalorianTP._lastBufferAutoCastAt) < 1.2 then
         return true, "throttled"
     end
+    if pendingBuffUntil then return true, "pending" end
     local isSumm, found = IsTalorianSummoned()
     if isSumm or reason == "gossip" then
         CancelPendingBuff()
@@ -1113,7 +1121,6 @@ function TalorianTP:TriggerBufferAutoCast(reason, skipSummon)
         return true, "cast"
     end
 
-    if pendingBuffUntil then return true, "pending" end
     -- PreClick may already have started the secure summon for this click.
     local summoning = lastSummonTime > 0 and now - lastSummonTime < 1.2
     if not found or skipSummon or type(AP.After) ~= "function"
@@ -1634,11 +1641,12 @@ end
 
 function TalorianTP:ToggleEnabled()
     TalorianTP_DB = TalorianTP_DB or {}
+    ClearTeleportIntent()
     TalorianTP_DB.enabled = not TalorianTP_DB.enabled
     if not TalorianTP_DB.enabled then
         CancelPendingBuff()
         manualBufferUntil, manualBufferActive = nil, nil
-        targetPollTimer, confirmTimer, TalorianTP._tpConfirmUntil = 0, 0, 0
+        targetPollTimer = 0
         local comp = TalorianTP._comp
         comp.zoneFollowupSyncAt, comp.wasMounted = 0, nil
         if not comp.retManual and not comp.retExpectedKind then
@@ -1669,6 +1677,7 @@ function TalorianTP_SetTarget(destName)
     -- Проверка на null / пустую строку
     if not destName or destName == "" then return end
 
+    ClearTeleportIntent()
     TalorianTP_DB.targetRaid = destName
     TalorianTP_DB.mode = "teleport"
     manualBufferUntil, manualBufferActive = nil, nil
@@ -1693,6 +1702,9 @@ function TalorianTP_SetTarget(destName)
         return
     end
 
+    if TalorianTP_DB.autoTeleport ~= true then
+        intentTarget, intentUntil = destName, Now() + TP_INTENT_SEC
+    end
     NotifyAndStartTargetPoll()
 end
 
@@ -1700,6 +1712,7 @@ function TalorianTP_SetMode(modeId)
     if not modeId or modeId == "" then return end
     manualBufferUntil, manualBufferActive = nil, nil
     if modeId ~= "buffer" then CancelPendingBuff() end
+    ClearTeleportIntent()
     TalorianTP_DB.mode = modeId
     if mainUI and mainUI.UpdateModeHighlight then
         mainUI:UpdateModeHighlight()
@@ -1750,38 +1763,64 @@ function TalorianTP_SetDungeonDiff(diffId)
     if mainUI and mainUI.RefreshButtons then mainUI:RefreshButtons() end
 end
 
-local lastResetAt
-function TalorianTP_ResetAllCD()
-    if lastResetAt and Now() - lastResetAt < 1 then return false end
-    local ok, sent = pcall(SendChatMessage, ".in un all", "SAY")
-    if not ok or sent == false then return false end
-    lastResetAt = Now()
-    TalorianTP.Print("Запрос сброса всех КД отправлен (.in un all).")
-    return true
-end
-
----------------------------------------------------------------------------
--- Авто-подтверждение всплывающих окон
----------------------------------------------------------------------------
-local function AutoAcceptPopup()
-    for idx = 1, 4 do
-        local sp = _G["StaticPopup" .. idx]
-        if sp and sp:IsVisible() then
-            local w = sp.which
-            local txtObj = _G["StaticPopup" .. idx .. "Text"]
-            local txt = txtObj and txtObj:GetText() or ""
-            local nTxt = TalorianTP_Norm(txt)
-            local isSafeTeleportPopup = (w == "GOSSIP_CONFIRM")
-                or nTxt:find("телепорт") or nTxt:find("перемест")
-                or nTxt:find("портал") or nTxt:find("талориан")
-            local b1 = _G["StaticPopup" .. idx .. "Button1"]
-            if isSafeTeleportPopup and b1 and b1:IsVisible() then
-                b1:Click()
-                return true
-            end
+do
+    local resetPrompt, lastResetAt
+    -- The all-lockouts chat command does not use the selective reset discount.
+    -- Count every visible save for the estimate, including map 650.
+    local function ResetSnapshot()
+        if type(GetNumSavedInstances) ~= "function" or type(GetSavedInstanceInfo) ~= "function" then return end
+        local n = GetNumSavedInstances()
+        if type(n) ~= "number" or n <= 0 then return end
+        local rows = {}
+        for i = 1, n do
+            local name, id, _, diff, locked, extended = GetSavedInstanceInfo(i)
+            if not name or not id or not diff then return end
+            rows[i] = table.concat({name, id, diff, locked and 1 or 0, extended and 1 or 0}, "\t")
         end
+        table.sort(rows)
+        return table.concat(rows, "\n"), n
     end
-    return false
+
+    function TalorianTP_ResetAllCD()
+        local now = Now()
+        if (lastResetAt and now - lastResetAt < 1) or (resetPrompt and now < resetPrompt.deadline) then return false end
+        if TalorianTP.IsInCombat() or not (StaticPopupDialogs and StaticPopup_Show) then
+            TalorianTP.Print("Сброс КД доступен вне боя с подтверждением.")
+            return false
+        end
+        local key, n = ResetSnapshot()
+        if not key then
+            TalorianTP.Print("Нет списка сохранений. Проверьте КД в окне /resetcd.")
+            return false
+        end
+        local prompt = {deadline = now + 20}
+        resetPrompt = prompt
+        local function cancel()
+            if resetPrompt == prompt then resetPrompt = nil end
+        end
+        StaticPopupDialogs.TALORIANTP_RESET_ALL = {
+            text = string.format("Сбросить все КД за золото?\nСохранений - %d. Оценка по списку - до %d зол. (100 за платное КД). Итог определит сервер.\n«Испытание чемпиона» может стоить золото даже при цене 0. Скидка Пепе для этой команды не подтверждена.", n, n * 100),
+            button1 = "Сбросить все", button2 = CANCEL or "Отмена", timeout = 20, hideOnEscape = 1,
+            OnCancel = cancel,
+            OnAccept = function()
+                if resetPrompt ~= prompt then return end
+                cancel()
+                if Now() >= prompt.deadline or TalorianTP.IsInCombat() or ResetSnapshot() ~= key then
+                    TalorianTP.Print("Сброс отменён. Проверьте список КД и подтвердите заново.")
+                    return
+                end
+                local ok, sent = pcall(SendChatMessage, ".in un all", "SAY")
+                if not ok or sent == false then
+                    TalorianTP.Print("Не удалось отправить запрос сброса КД.")
+                    return
+                end
+                lastResetAt = Now()
+                TalorianTP.Print("Запрос сброса всех КД отправлен (.in un all).")
+            end,
+        }
+        if not StaticPopup_Show("TALORIANTP_RESET_ALL") then cancel(); return false end
+        return true
+    end
 end
 
 ---------------------------------------------------------------------------
@@ -1792,6 +1831,9 @@ local function IsMatch(optText, targetName, aliases)
     local tNorm = TalorianTP_Norm(targetName)
     if oNorm == "" or tNorm == "" then return false end
     if oNorm == tNorm then return true end
+    -- A macro can pass a short destination directly, without its canonical name.
+    if Utf8LenAndGenitiveStem(tNorm) <= 2 then return false end
+    if tNorm == "стратхольм" and oNorm:find("очищен", 1, true) then return false end
 
     if aliases then
         for _, al in ipairs(aliases) do
@@ -1799,7 +1841,9 @@ local function IsMatch(optText, targetName, aliases)
             if aNorm ~= "" then
                 if not (aNorm == "око" and oNorm:find("вечност")) then
                     if oNorm == aNorm then return true end
-                    if oNorm:find("^" .. aNorm .. "%s") or oNorm:find("%s" .. aNorm .. "$") or oNorm:find("%s" .. aNorm .. "%s") then
+                    -- Two-letter aliases such as "ЗА" and "КД" also occur in service options.
+                    -- Accept them as whole destinations only, never as words within a price.
+                    if Utf8LenAndGenitiveStem(aNorm) > 2 and (" " .. oNorm .. " "):find(" " .. aNorm .. " ", 1, true) then
                         return true
                     end
                 end
@@ -1824,7 +1868,6 @@ local function IsMatch(optText, targetName, aliases)
     end
     if allTokensFound and tokenCount > 0 then
         if tokenCount == 1 and tNorm == "око" and oNorm:find("вечност") then return false end
-        if tNorm == "стратхольм" and oNorm:find("очищен") then return false end
         if tNorm:find("храм") and not oNorm:find("храм") then return false end
         if tNorm:find("руин") and not oNorm:find("руин") then return false end
         if tNorm:find("вершин") and not oNorm:find("вершин") then return false end
@@ -1835,8 +1878,15 @@ local function IsMatch(optText, targetName, aliases)
     return false
 end
 
+function TalorianTP.MatchDestination(text, target, info)
+    info = info or FindDestByName(target)
+    return IsMatch(text, target, info and info.aliases)
+end
+
 local function ProcessGossip()
     if not (TalorianTP_DB and TalorianTP_DB.enabled) then return end
+    local mode = TalorianTP_DB.mode or "teleport"
+    if mode == "teleport" and not TalorianTP.TeleportArmed() then return end
     if not IsGossipForPlayersTalorian() then return end
     local count = select("#", GetGossipOptions())
     if count == 0 then return end
@@ -1868,8 +1918,6 @@ local function ProcessGossip()
         return
     end
     TalorianTP._gossipSeen[menuSig] = true
-
-    local mode = TalorianTP_DB.mode or "teleport"
 
     if mode == "buffer" then
         if manualBufferActive then return end -- leave subsequent picker pages to the player
@@ -1922,25 +1970,12 @@ local function ProcessGossip()
     end
 
     -- TELEPORT
+    if mode ~= "teleport" then return end
     local targetDest = TalorianTP_DB.targetRaid or "Цитадель Ледяной Короны"
     local activeTab = TalorianTP_DB.activeTab or 1
     local dungeonEra = TalorianTP_DB.dungeonEra or "WotLK"
 
-    local destInfo = nil
-    for _, r in ipairs(RAID_DESTS) do if r.name == targetDest then destInfo = r; break end end
-    if not destInfo then
-        for _, d in ipairs(DUNGEONS_WOTLK) do if d.name == targetDest then destInfo = d; break end end
-    end
-    if not destInfo then
-        for _, d in ipairs(DUNGEONS_TBC) do if d.name == targetDest then destInfo = d; break end end
-    end
-    if not destInfo then
-        for _, d in ipairs(DUNGEONS_VANILLA) do if d.name == targetDest then destInfo = d; break end end
-    end
-    if not destInfo then
-        for _, c in ipairs(CAPITAL_DESTS) do if c.name == targetDest then destInfo = c; break end end
-    end
-
+    local destInfo = FindDestByName(targetDest)
     local exp = destInfo and destInfo.exp or (activeTab == 1 and "WotLK" or dungeonEra)
     local isRaid = destInfo and destInfo.isRaid
     if isRaid == nil then isRaid = (activeTab == 1) end
@@ -1949,13 +1984,11 @@ local function ProcessGossip()
     -- ШАГ 1: Прямое совпадение в текущем меню
     for i = 1, count, 2 do
         local text = select(i, GetGossipOptions())
-        if text and IsMatch(text, targetDest, destInfo and destInfo.aliases) then
-            TalorianTP._tpConfirmUntil = nowG + 2.5
-            confirmTimer = 0
+        if text and TalorianTP.MatchDestination(text, targetDest, destInfo) then
+            -- A gossip confirmation carries no reliable NPC + route + price identity.
+            -- Consume only the destination, before any synchronous GOSSIP_SHOW.
+            ClearTeleportIntent()
             SelectGossipOption((i + 1) / 2)
-            if (TalorianTP._tpConfirmUntil or 0) > 0 and AutoAcceptPopup() then
-                TalorianTP._tpConfirmUntil = 0
-            end
             return
         end
     end
@@ -2148,7 +2181,7 @@ local function ShowDestTooltip(btn)
             end
         elseif za.totalPool and za.totalPool > 0 then
             GameTooltip:AddLine(" ")
-            local donePct = math.floor(((za.completedCount or 0) / za.totalPool) * 100 + 0.5)
+            local donePct = AP.Rules.Progress(za.completedCount, za.totalPool)
             GameTooltip:AddDoubleLine(
                 "Прогресс по зоне",
                 string.format("|cff4ade80%d из %d до 90%% (%d%%)|r", za.completedCount or 0, za.totalPool, donePct),
@@ -2157,6 +2190,10 @@ local function ShowDestTooltip(btn)
         end
 
         GameTooltip:AddLine(" ")
+        local function gainText(n, high)
+            if not n or (za.progressReady == false and not za._fromSnapshot) then return "..." end
+            return AP.GainText and AP.GainText(n, high, FormatStatValue) or FormatStatValue(n)
+        end
         if za.modeAvailable == false then
             GameTooltip:AddLine("В этом рейде нет выбранной сложности (" .. (diffLabels[curDiff] or "") .. ").", 0.75, 0.45, 0.45)
         elseif (za.totalPool or 0) > 0 then
@@ -2164,12 +2201,15 @@ local function ShowDestTooltip(btn)
                 and ("Добыча (" .. diffLabels[curDiff] .. ")")
                 or  "Добыча (единый режим)"
             GameTooltip:AddLine(secTitle, 0.78, 0.85, 0.94)
+            if za.progressReady == false then
+                GameTooltip:AddLine(za._fromSnapshot and "Сохранённые данные. Обновляем прогресс..." or "Загружается прогресс...", 1, 0.8, 0.3)
+            end
 
             if (za.newCount or 0) > 0 then
                 GameTooltip:AddDoubleLine(
                     "  Новых вещей",
                     string.format("|cff4ade80%d|r  |cff94a3b8(+%s сразу, макс +%s стат)|r",
-                        za.newCount, FormatStatValue(za.newImmediateStats or 0), FormatStatValue(za.newMaxStats or 0)),
+                        za.newCount, gainText(za.newImmediateStats, za.immediateHigh), gainText(za.newMaxStats, za.newHigh)),
                     0.82, 0.86, 0.92, 1, 1, 1
                 )
             else
@@ -2180,7 +2220,7 @@ local function ShowDestTooltip(btn)
                 GameTooltip:AddDoubleLine(
                     "  До Титана 90%",
                     string.format("|cfffbbf24%d ковка|r  |cff94a3b8(+%s стат)|r",
-                        za.forgeCount, FormatStatValue(za.forgeRemainStats or 0)),
+                        za.forgeCount, gainText(za.forgeRemainStats, za.forgeHigh)),
                     0.82, 0.86, 0.92, 1, 1, 1
                 )
                 local fb = za.forgeByTier or {}
@@ -2237,6 +2277,9 @@ local function ShowDestTooltip(btn)
                 )
             end
 
+            if (za.armorGain or 0) > 0 then GameTooltip:AddDoubleLine("  Броня отдельно", "+" .. FormatStatValue(za.armorGain)) end
+            if (za.healthGain or 0) > 0 then GameTooltip:AddDoubleLine("  Здоровье отдельно", "+" .. FormatStatValue(za.healthGain)) end
+            if (za.legacyCount or 0) > 0 then GameTooltip:AddLine("Старые метки Могу'шана могут давать другой бонус.", 1, 0.75, 0.2) end
             if za.statBreakdown then
                 local stPairs = {}
                 for sid, sv in pairs(za.statBreakdown) do
@@ -2270,7 +2313,7 @@ local function ShowDestTooltip(btn)
 
     GameTooltip:AddLine(" ")
     local k = TalorianTP_DB and TalorianTP_DB.interactKey or "ъ"
-    GameTooltip:AddLine("|cff64748bЛКМ: выбрать / ТП  |  Бинд [" .. k .. "]  " .. ICON_DIAMOND .. "  |  Shift+ЛКМ: Атлас|r", 1, 1, 1)
+    GameTooltip:AddLine("|cff64748bЛКМ: выбрать цель  |  Бинд [" .. k .. "]  " .. ICON_DIAMOND .. "  |  Shift+ЛКМ: Атлас|r", 1, 1, 1)
     GameTooltip:Show()
 end
 
@@ -2734,11 +2777,19 @@ do
             "При выборе режима «Баффер» (или макросе T_Баффер) сразу накладывает уже выбранные баффы без открытия окна поштучного выбора.\nЗажмите Shift+ЛКМ по «Баффер», чтобы принудительно открыть меню выбора."
         )
 
+        checkRows[#checkRows + 1] = MakeUiCheck(
+            blkCard, 10, -177, 406, 20, "Автотелепорт при клике по Талориану",
+            function() return TalorianTP_DB and TalorianTP_DB.autoTeleport == true end,
+            function(nv) TalorianTP:SetAutoTeleport(nv, true) end,
+            "Автотелепорт в режиме «Телепорт»",
+            "По умолчанию открывается меню спутника. Выберите место и нажмите ПКМ по Талориану в течение минуты для одного переноса. Если включить, каждый клик повторяет маршрут. Команда /ttp autotp."
+        )
+
         local tipFoot = PS.MakeText(blkCard, "R", 11, "GameFontDisableSmall")
         tipFoot:SetPoint("BOTTOMLEFT", 10, 6)
         tipFoot:SetPoint("BOTTOMRIGHT", -10, 6)
         tipFoot:SetJustifyH("LEFT")
-        tipFoot:SetText("|cff8896a8Совет: /ttp blocks - мастер блоков, /ttp mark - метка ромба, /ttp buff - баффнуть сейчас.|r")
+        tipFoot:SetText("|cff8896a8/ttp blocks - блоки    /ttp buff - баффы    /ttp autotp - автотелепорт|r")
 
         -- Right Top Card: Server Tab Sub-blocks
         local srvCard = CreateFrame("Frame", nil, sp)
@@ -3098,6 +3149,11 @@ function UI.ClearSettingsEditFocus()
     if gh and gh.ClearFocus then gh:ClearFocus() end
 end
 
+local function StatRange(low, high)
+    if low == nil then return "..." end
+    return AP.GainText and AP.GainText(low, high, FormatStatValue) or FormatStatValue(low)
+end
+
 function UI.SortTopDiffList(topList)
     table.sort(topList, function(a, b)
         if a.stats ~= b.stats then return a.stats > b.stats end
@@ -3107,6 +3163,7 @@ end
 
 function UI.ComputeSingleEraCounts(list, zaMap, selDest)
     local eraRem, eraStats, selRem = 0, 0, nil
+    local unique = AP.NewDropSummary and AP.NewDropSummary()
     local topList = {}
     for _, item in ipairs(list) do
         local za = item.attune and zaMap[item.attune]
@@ -3115,14 +3172,18 @@ function UI.ComputeSingleEraCounts(list, zaMap, selDest)
             local st = za.totalRemainStats or 0
             eraRem = eraRem + rem
             eraStats = eraStats + st
+            if unique then AP.AddUniqueDrops(unique, za) end
             if selDest and selDest.name == item.name then selRem = rem end
             if rem > 0 then
-                table.insert(topList, { name = item.name, rem = rem, stats = st })
+                table.insert(topList, { name = item.name, rem = rem, stats = st, high = za.totalHigh, pending = za.totalRemainStats == nil })
             end
         end
     end
     UI.SortTopDiffList(topList)
-    return eraRem, eraStats, selRem, topList
+    if unique and not unique.pending then
+        return unique.new + unique.forge, unique.low, selRem, topList, unique.high
+    end
+    return eraRem, not unique and eraStats or nil, selRem, topList
 end
 
 function UI.ShowDiffBtnTooltip(btn)
@@ -3149,7 +3210,7 @@ function UI.ShowDiffBtnTooltip(btn)
             local z = td.topList[idx]
             GameTooltip:AddDoubleLine(
                 string.format("  %d. %s", idx, z.name),
-                string.format("|cff40ff40%d предм.|r  |cff38bdf8(+%s статов)|r", z.rem, FormatStatValue(z.stats)),
+                string.format("|cff40ff40%d предм.|r  |cff38bdf8(+%s статов)|r", z.rem, z.pending and "..." or StatRange(z.stats, z.high)),
                 0.92, 0.92, 0.92, 1, 1, 1
             )
         end
@@ -3282,7 +3343,7 @@ function UI.BuildHeader(f)
     PS.StyleBtn(resetBtn, "dark")
     local resetTxt = PS.MakeText(resetBtn, "B", 11.5)
     resetTxt:SetPoint("CENTER", 0, 0)
-    resetTxt:SetText("|cfff7dfb5Сброс КД - 100 |TInterface\\Icons\\INV_Misc_Coin_02:12|t|r")
+    resetTxt:SetText("|cfff7dfb5Сброс всех КД |TInterface\\Icons\\INV_Misc_Coin_02:12|t|r")
     resetBtn.txt = resetTxt
     f.resetBtn = resetBtn
 
@@ -3295,8 +3356,9 @@ function UI.BuildHeader(f)
         GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
         GameTooltip:ClearLines()
         GameTooltip:AddLine("Сброс КД подземелий и рейдов", 1, 0.82, 0)
-        GameTooltip:AddLine("Отправляет команду .in un all в чат.", 0.9, 0.9, 0.9)
-        GameTooltip:AddLine("Стоимость: 100 золотых за каждый инст.", 1, 1, 1)
+        GameTooltip:AddLine("После подтверждения отправляет .in un all.", 0.9, 0.9, 0.9, true)
+        GameTooltip:AddLine("Базовая цена - 100 зол. за платное КД. Скидка Пепе не гарантирована.", 1, 0.8, 0.3, true)
+        GameTooltip:AddLine("Для выбора откройте /resetcd. «Испытание чемпиона» может быть платным даже при цене 0.", 1, 0.8, 0.3, true)
         GameTooltip:Show()
     end)
     resetBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
@@ -3314,7 +3376,7 @@ function UI.BuildModeBar(f)
     modeLabel:SetText("|cff94a3b8Режим:|r")
 
     local modes = {
-        { id = "teleport", label = "Телепорт", prime = "hi_qnav_s",   icon = "Interface\\Icons\\Spell_Arcane_TeleportMoonglade", tip = "При открытии диалога Талориана сразу выбирает выбранный рейд, подземелье или столицу." },
+        { id = "teleport", label = "Телепорт", prime = "hi_qnav_s",   icon = "Interface\\Icons\\Spell_Arcane_TeleportMoonglade", tip = "Выберите рейд, подземелье или столицу. Для разового переноса нажмите ПКМ по Талориану в течение минуты. Без выбора откроется меню спутника." },
         { id = "buffer",   label = "Баффер",   prime = "ii_perks",    icon = "Interface\\Icons\\Spell_Holy_GreaterBlessingofKings", tip = "ЛКМ: сразу накладывает выбранные баффы (если включен автобафф в Настройках).\nShift+ЛКМ: открыть классическое меню выбора баффов." },
         { id = "bank",     label = "Банк",     prime = "hi_bvault_s", icon = "Interface\\Icons\\INV_Box_02", tip = "Открывает ваш личный банк через диалог со спутником." },
         { id = "shop",     label = "Магазин",  prime = "hi_store_s",  icon = "Interface\\GossipFrame\\VendorGossipIcon", tip = "Открывает торговца и починку экипировки у Талориана." },
@@ -3394,7 +3456,10 @@ function UI.BuildModeBar(f)
         if not self.quickAutoBuffBtn then return end
         local sc = TalorianTP.serverCtrl
         local srvAuto = sc and sc.tal and sc.tal.auto
-        if srvAuto == false then
+        if sc and sc.tal and (not sc.tal.loaded or sc.tal.pendingAuto ~= nil) then
+            PS.PaintBtn(self.quickAutoBuffBtn, "dark")
+            self.quickAutoBuffBtn.txt:SetText("Автобафф...")
+        elseif srvAuto == false then
             PS.PaintBtn(self.quickAutoBuffBtn, "dark")
             self.quickAutoBuffBtn.txt:SetText("|cfff7dfb5Баффнуть|r")
         else
@@ -3408,7 +3473,7 @@ function UI.BuildModeBar(f)
             local sc = TalorianTP.serverCtrl
             if sc and type(sc.SetTalAuto) == "function" then
                 sc:SetTalAuto(not sc.tal.auto)
-                TalorianTP.Print("Автобафф Талориана при вызове: " .. (sc.tal.auto and "|cff40ff40ВКЛ|r" or "|cffff8080ВЫКЛ|r"))
+                if not sc.tal.loaded then TalorianTP.Print("Жду настройки Талориана. Повторите после загрузки.") end
                 f:UpdateModeAutoBuffBtn()
             end
             return
@@ -3420,8 +3485,9 @@ function UI.BuildModeBar(f)
         local srvAuto = sc and sc.tal and sc.tal.auto
         GameTooltip:SetOwner(self, "ANCHOR_TOP")
         GameTooltip:SetText("|cffffd200Быстрый автобафф Талориана|r")
-        GameTooltip:AddLine("ЛКМ: сразу наложить все выбранные баффы (без смены режима телепорта и без меню выбора).", 0.9, 0.9, 0.9, true)
-        GameTooltip:AddLine("ПКМ: вкл/выкл серверный автобафф при вызове (сейчас: " .. (srvAuto == false and "|cffff8080ВЫКЛ|r" or "|cff40ff40ВКЛ|r") .. ").", 0.78, 0.86, 0.95, true)
+        GameTooltip:AddLine("ЛКМ запрашивает выбранные баффы. Сервер проверит их совместимость.", 0.9, 0.9, 0.9, true)
+        local state = sc and sc.tal and sc.tal.loaded and (srvAuto and "|cff40ff40ВКЛ|r" or "|cffff8080ВЫКЛ|r") or "ждём ответ"
+        GameTooltip:AddLine("ПКМ переключает автобафф при вызове. Сейчас " .. state .. ".", 0.78, 0.86, 0.95, true)
         GameTooltip:Show()
     end)
     abBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
@@ -3453,7 +3519,7 @@ function UI.UpdateRaidDiffCounts(f, ap, selDest, preList, preZaMap)
         for _, rb in ipairs(f.raidDiffBtns) do rb:Hide() end
         if f.raidSingleDiffBtn then f.raidSingleDiffBtn:Show() end
         if ap and ap.GetZoneAnalysis and f.raidSingleDiffBtn then
-            local eraRem, eraStats, selRem, topList = UI.ComputeSingleEraCounts(list, zaMap, selDest)
+            local eraRem, eraStats, selRem, topList, eraHigh = UI.ComputeSingleEraCounts(list, zaMap, selDest)
             local eraTitle = (raidEra == "Classic") and "Классика" or "Burning Crusade"
             if selRem ~= nil and selDest then
                 f.raidSingleDiffBtn.txt:SetText(string.format("|cff9fe88aЕдиная (%s): %d ост.  |  Всего: %d ост.|r", selDest.short or selDest.name, selRem, eraRem))
@@ -3462,7 +3528,7 @@ function UI.UpdateRaidDiffCounts(f, ap, selDest, preList, preZaMap)
             end
             f.raidSingleDiffBtn.tipData = {
                 title = "Единая сложность - Рейды (" .. eraTitle .. ")",
-                subtitle = string.format("У рейдов %s только одна сложность. Всего осталось: %d предм. (+%s статов).", eraTitle, eraRem, FormatStatValue(eraStats)),
+                subtitle = string.format("У рейдов %s только одна сложность. Всего осталось: %d предм. (+%s статов).", eraTitle, eraRem, StatRange(eraStats, eraHigh)),
                 selName = (selRem ~= nil and selDest) and selDest.name or nil,
                 selText = (selRem ~= nil) and string.format("%d предм. осталось", selRem) or nil,
                 topHeader = "Топ рейдов (" .. eraTitle .. ") по добыче:",
@@ -3482,38 +3548,42 @@ function UI.UpdateRaidDiffCounts(f, ap, selDest, preList, preZaMap)
     for _, btn in ipairs(f.raidDiffBtns) do
         local dId = btn.id
         local topList, totRem = {}, 0
+        local unique = AP.NewDropSummary and AP.NewDropSummary()
         for _, r in ipairs(list) do
             local za = r.attune and zaMap[r.attune]
             if za then
-                local rem, st = 0, 0
+                local rem, st, high = 0, 0, nil
                 if za.isSingleDiff then
                     local singleDiffSlot = (za.zoneId == 3457 or za.zoneId == 3805) and 1 or 2
                     if dId == singleDiffSlot then
                         rem = (za.newCount or 0) + (za.forgeCount or 0)
-                        st = za.totalRemainStats or 0
+                        st, high = za.totalRemainStats or 0, za.totalHigh
+                        if unique then AP.AddUniqueDrops(unique, za) end
                     end
                 elseif dId <= (za.maxDiffs or 1) then
                     local bd = za.byDiff and za.byDiff[dId]
                     if bd then
                         rem = (bd.newCount or 0) + (bd.forgeCount or 0)
-                        st = bd.remainStats or 0
+                        st, high = bd.remainStats or 0, bd.remainHigh
+                        if unique then AP.AddUniqueDrops(unique, bd) end
                     end
                 end
                 if rem > 0 then
                     totRem = totRem + rem
-                    table.insert(topList, { name = r.name, rem = rem, stats = st })
+                    table.insert(topList, { name = r.name, rem = rem, stats = st, high = high, pending = za.totalRemainStats == nil })
                 end
             end
         end
         UI.SortTopDiffList(topList)
+        if unique and not unique.pending then totRem = unique.new + unique.forge end
 
-        local selRem, selStats, selMissing = nil, 0, false
+        local selRem, selStats, selMissing, selHigh
         if selZa then
             if selZa.isSingleDiff then
                 local singleDiffSlot = (selZa.zoneId == 3457 or selZa.zoneId == 3805) and 1 or 2
                 if dId == singleDiffSlot then
                     selRem = (selZa.newCount or 0) + (selZa.forgeCount or 0)
-                    selStats = selZa.totalRemainStats or 0
+                    selStats, selHigh = selZa.totalRemainStats, selZa.totalHigh
                     btn.txt:SetText(string.format("%s (%d)", btn.baseLabel, selRem))
                 else
                     selMissing = true
@@ -3522,7 +3592,7 @@ function UI.UpdateRaidDiffCounts(f, ap, selDest, preList, preZaMap)
             elseif dId <= (selZa.maxDiffs or 1) then
                 local bd = selZa.byDiff and selZa.byDiff[dId]
                 selRem = bd and ((bd.newCount or 0) + (bd.forgeCount or 0)) or 0
-                selStats = bd and (bd.remainStats or 0) or 0
+                selStats, selHigh = bd and selZa.totalRemainStats and bd.remainStats, bd and bd.remainHigh
                 btn.txt:SetText(string.format("%s (%d)", btn.baseLabel, selRem))
             else
                 selMissing = true
@@ -3536,7 +3606,7 @@ function UI.UpdateRaidDiffCounts(f, ap, selDest, preList, preZaMap)
             title = "Рейдовая сложность: " .. btn.fullLabel,
             subtitle = string.format("Суммарно доступно в выбранном фильтре: %d предм.", totRem),
             selName = (selDest and selDest.isRaid) and selDest.name or nil,
-            selText = (not selMissing and selRem ~= nil) and string.format("%d предм. (+%s статов)", selRem, FormatStatValue(selStats)) or nil,
+            selText = (not selMissing and selRem ~= nil) and string.format("%d предм. (+%s статов)", selRem, StatRange(selStats, selHigh)) or nil,
             selMissing = selMissing,
             topHeader = "Где больше всего добычи в " .. btn.fullLabel .. ":",
             topList = topList,
@@ -3561,7 +3631,7 @@ function UI.UpdateDungeonDiffCounts(f, ap, selDest, preList, preZaMap)
         for _, db in ipairs(f.dungeonDiffBtns) do db:Hide() end
         if f.dungeonSingleDiffBtn then f.dungeonSingleDiffBtn:Show() end
         if ap and ap.GetZoneAnalysis and f.dungeonSingleDiffBtn then
-            local eraRem, eraStats, selRem, topList = UI.ComputeSingleEraCounts(list, zaMap, selDest)
+            local eraRem, eraStats, selRem, topList, eraHigh = UI.ComputeSingleEraCounts(list, zaMap, selDest)
             if selRem ~= nil and selDest then
                 f.dungeonSingleDiffBtn.txt:SetText(string.format("|cff9fe88aЕдиная (%s): %d ост.  |  Всего: %d ост.|r", selDest.short or selDest.name, selRem, eraRem))
             else
@@ -3569,7 +3639,7 @@ function UI.UpdateDungeonDiffCounts(f, ap, selDest, preList, preZaMap)
             end
             f.dungeonSingleDiffBtn.tipData = {
                 title = "Классические подземелья (единая сложность)",
-                subtitle = string.format("Всего осталось: %d предм. (+%s статов).", eraRem, FormatStatValue(eraStats)),
+                subtitle = string.format("Всего осталось: %d предм. (+%s статов).", eraRem, StatRange(eraStats, eraHigh)),
                 selName = (selRem ~= nil and selDest) and selDest.name or nil,
                 selText = (selRem ~= nil) and string.format("%d предм. осталось", selRem) or nil,
                 topHeader = "Топ классических подземелий:",
@@ -3588,6 +3658,7 @@ function UI.UpdateDungeonDiffCounts(f, ap, selDest, preList, preZaMap)
     for _, btn in ipairs(f.dungeonDiffBtns) do
         local dId = btn.id
         local topList, totRem = {}, 0
+        local unique = AP.NewDropSummary and AP.NewDropSummary()
         for _, d in ipairs(list) do
             local za = d.attune and zaMap[d.attune]
             local bd = za and za.byDiff and za.byDiff[dId]
@@ -3595,15 +3666,17 @@ function UI.UpdateDungeonDiffCounts(f, ap, selDest, preList, preZaMap)
                 local rem = (bd.newCount or 0) + (bd.forgeCount or 0)
                 if rem > 0 then
                     totRem = totRem + rem
-                    table.insert(topList, { name = d.name, rem = rem, stats = bd.remainStats or 0 })
+                    if unique then AP.AddUniqueDrops(unique, bd) end
+                    table.insert(topList, { name = d.name, rem = rem, stats = bd.remainStats or 0, high = bd.remainHigh, pending = za.totalRemainStats == nil })
                 end
             end
         end
         UI.SortTopDiffList(topList)
-        local selRem, selStats = nil, 0
+        if unique and not unique.pending then totRem = unique.new + unique.forge end
+        local selRem, selStats, selHigh
         if selZa and selZa.byDiff and selZa.byDiff[dId] then
             selRem = (selZa.byDiff[dId].newCount or 0) + (selZa.byDiff[dId].forgeCount or 0)
-            selStats = selZa.byDiff[dId].remainStats or 0
+            selStats, selHigh = selZa.totalRemainStats and selZa.byDiff[dId].remainStats, selZa.byDiff[dId].remainHigh
             btn.txt:SetText(string.format("%s (%d ост.)", btn.baseLabel, selRem))
         else
             btn.txt:SetText(string.format("%s (%d ост.)", btn.baseLabel, totRem))
@@ -3612,7 +3685,7 @@ function UI.UpdateDungeonDiffCounts(f, ap, selDest, preList, preZaMap)
             title = "Подземелья (" .. dungeonEra .. "): " .. btn.fullLabel,
             subtitle = string.format("Всего в этой сложности (%s): %d предм.", dungeonEra, totRem),
             selName = selInEra and selDest.name or nil,
-            selText = (selRem ~= nil) and string.format("%d предм. (+%s статов)", selRem, FormatStatValue(selStats)) or nil,
+            selText = (selRem ~= nil) and string.format("%d предм. (+%s статов)", selRem, StatRange(selStats, selHigh)) or nil,
             topHeader = "Топ подземелий (" .. btn.baseLabel .. "):",
             topList = topList,
         }
@@ -3833,7 +3906,7 @@ function UI.BuildTabsAndEraBars(f)
     local capCount = #GetCurrentCapitalList()
     local tabDefs = {
         { id = 1, label = "Рейды (" .. #RAID_DESTS .. ")",
-          tip = "Телепорты ко входам в рейды. Клик по карточке сразу отправляет команду Талориану; зеленым отмечены рейды с активным КД, снизу виден прогресс поглощения вещей." },
+          tip = "Телепорты ко входам в рейды. Выберите карточку и нажмите ПКМ по Талориану; зеленым отмечены рейды с активным КД, снизу виден прогресс поглощения вещей." },
         { id = 2, label = "Подземелья (52)",
           tip = "Подземелья на 5 игроков по дополнениям (WotLK, TBC, Классика). Выберите дополнение, режим сложности и кликните по нужному инсту." },
         { id = 3, label = "Столицы и VIP (" .. capCount .. ")",
@@ -4156,9 +4229,9 @@ function UI.RenderDestCardProgress(btn, data, curD, showCardProg, ap, zaCache)
     local nNew = za.newCount or 0
     local nForge = za.forgeCount or 0
     local doneCnt = za.completedCount or 0
-    local donePct = math.floor((doneCnt / za.totalPool) * 100 + 0.5)
+    local donePct = AP.Rules.Progress(doneCnt, za.totalPool)
     local absCnt = math.max(doneCnt, math.min(za.totalPool, doneCnt + nForge))
-    local absPct = math.floor((absCnt / za.totalPool) * 100 + 0.5)
+    local absPct = AP.Rules.Progress(absCnt, za.totalPool)
     local pCol = (donePct >= 100) and "|cff4ade80"
         or (donePct >= 75 and "|cffa3e635"
         or (donePct >= 35 and "|cfffbbf24" or "|cff7dd3fc"))
@@ -4182,7 +4255,11 @@ function UI.RenderDestCardProgress(btn, data, curD, showCardProg, ap, zaCache)
         btn.badge:SetText(string.format("|cfffbbf24%d ковки|r", nForge))
     end
     if btn.statBadge then
-        if remStats >= 1000 then
+        if za.totalRemainStats == nil or (za.progressReady == false and not za._fromSnapshot) then
+            btn.statBadge:SetText("Загрузка...")
+        elseif za.totalHigh and za.totalHigh ~= remStats then
+            btn.statBadge:SetText("|cff38bdf8+" .. AP.GainText(remStats, za.totalHigh) .. "|r")
+        elseif remStats >= 1000 then
             btn.statBadge:SetText(string.format("|cff38bdf8+%.1fк стат.|r", remStats / 1000))
         elseif remStats > 0 then
             btn.statBadge:SetText(string.format("|cff38bdf8+%d стат.|r", remStats))
@@ -4458,9 +4535,9 @@ function UI.AttachLayoutAndRefresh(f)
                 local za = (showCardProg and dest and dest.attune) and TalorianTP.GetZoneAnalysisCached(dest, raidDiff, ap, zaCache, true) or nil
                 if qBtn.progBg and za and za.totalPool and za.totalPool > 0 and za.modeAvailable ~= false then
                     local qDone = za.completedCount or 0
-                    local pct = math.floor((qDone / za.totalPool) * 100 + 0.5)
+                    local pct = AP.Rules.Progress(qDone, za.totalPool)
                     local qAbs = math.max(qDone, math.min(za.totalPool, qDone + (za.forgeCount or 0)))
-                    UI.UpdateProgressBarWidget(qBtn, pct, math.floor((qAbs / za.totalPool) * 100 + 0.5))
+                    UI.UpdateProgressBarWidget(qBtn, pct, AP.Rules.Progress(qAbs, za.totalPool))
                 elseif qBtn.progBg then
                     qBtn.progBg:Hide()
                 end
@@ -4507,7 +4584,7 @@ function UI.BuildStatusBar(f)
         end
         local k = TalorianTP_DB and TalorianTP_DB.interactKey or "ъ"
         local en = TalorianTP_DB and TalorianTP_DB.enabled and "|cff4ade80ВКЛ|r" or "|cfff87171ВЫКЛ|r"
-        self.statusNote:SetText("|cff94a3b8Бинд|r |cffffffff[" .. k .. "]|r (" .. en .. ")  |cff475569-|r  |cff94a3b8Метка|r " .. ICON_DIAMOND .. "  |cff475569-|r  |cff64748bЛКМ по карточке: выбор / ТП|r")
+        self.statusNote:SetText("|cff94a3b8Бинд|r |cffffffff[" .. k .. "]|r (" .. en .. ")  |cff475569-|r  |cff94a3b8Метка|r " .. ICON_DIAMOND .. "  |cff475569-|r  |cff64748bЛКМ по карточке: цель, ПКМ по спутнику: ТП|r")
     end
 
     local createDestMacroBtn = CreateFrame("Button", nil, statusBar)
@@ -4937,6 +5014,9 @@ local function CreateMinimapButton()
         GameTooltip:AddLine("Статус: " .. (en and "|cff40ff40Включен|r" or "|cffff6060Выключен|r") .. " | Бинд: [|cffffffff" .. k .. "|r]", 0.92, 0.94, 0.97)
         if m == "teleport" then
             GameTooltip:AddLine("Режим: |cff38bdf8Телепорт|r -> |cffffd200" .. curTgt .. "|r", 0.92, 0.94, 0.97)
+            local state = TalorianTP_DB and TalorianTP_DB.autoTeleport and "включён"
+                or (TalorianTP.TeleportArmed() and "разовый перенос" or "выключен")
+            GameTooltip:AddLine("Автотелепорт: " .. state, 0.92, 0.94, 0.97)
         else
             GameTooltip:AddLine("Режим: |cff38bdf8" .. (mNames[m] or m) .. "|r", 0.92, 0.94, 0.97)
         end
@@ -4965,7 +5045,6 @@ eventFrame:RegisterEvent("PLAYER_ALIVE")
 eventFrame:RegisterEvent("PLAYER_UNGHOST")
 eventFrame:RegisterEvent("GOSSIP_SHOW")
 eventFrame:RegisterEvent("GOSSIP_CLOSED")
-eventFrame:RegisterEvent("GOSSIP_CONFIRM")
 eventFrame:RegisterEvent("MERCHANT_SHOW")
 eventFrame:RegisterEvent("UPDATE_BINDINGS")
 eventFrame:RegisterEvent("PLAYER_ENTERING_WORLD")
@@ -5016,8 +5095,12 @@ local function EnsureAttuneParserBridge()
         ap:RegisterCallback("SCAN_COMPLETE", OnParserUpdate)
         ap:RegisterCallback("MILESTONES_UPDATED", OnTopMetaUpdate)
         ap:RegisterCallback("DAILY_GIFT_UPDATED", OnTopMetaUpdate)
+        ap:RegisterCallback("XP_MODIFIERS_UPDATED", OnTopMetaUpdate)
+        ap:RegisterCallback("RUN_PREVIEW_UPDATED", OnTopMetaUpdate)
         ap:RegisterCallback("SETTINGS_UPDATED", function(_, key)
-            if key == "excludeGreen" or key == "excludeHeavyQuests" then
+            if key == "scope" or key == "diffFilter" then
+                OnTopMetaUpdate()
+            elseif key == "excludeGreen" or key == "excludeHeavyQuests" then
                 OnParserUpdate()
             end
         end)
@@ -5032,6 +5115,9 @@ local function EnsureAttuneParserBridge()
             IsAvailable = function()
                 local _, foundPet = IsTalorianSummoned()
                 return foundPet == true and (not TalorianTP_DB or TalorianTP_DB.enabled ~= false)
+            end,
+            CanSelectZone = function(zoneId)
+                return TalorianTP.TeleportDestination and TalorianTP.TeleportDestination(zoneId) ~= nil
             end,
             SelectZone = function(zoneId, zoneName)
                 if type(_G.TalorianTP_SelectZone) == "function" then
@@ -5151,6 +5237,9 @@ eventFrame:SetScript("OnEvent", function(self, event, arg1)
         if TalorianTP_DB.enabled then eventFrame:Show() else eventFrame:Hide() end
         if not TalorianTP_DB.targetRaid then TalorianTP_DB.targetRaid = "Цитадель Ледяной Короны" end
         if not TalorianTP_DB.mode then TalorianTP_DB.mode = "teleport" end
+        local firstSetup = TalorianTP_DB.autoTeleport == nil
+        TalorianTP_DB.autoTeleport = TalorianTP_DB.autoTeleport == true
+        ClearTeleportIntent()
         if not TalorianTP_DB.raidDiff then TalorianTP_DB.raidDiff = 4 end -- 25 гер по умолчанию
         if not TalorianTP_DB.dungeonDiff then TalorianTP_DB.dungeonDiff = 2 end -- Героический по умолчанию
         if not TalorianTP_DB.activeTab then TalorianTP_DB.activeTab = 1 end
@@ -5177,6 +5266,9 @@ eventFrame:SetScript("OnEvent", function(self, event, arg1)
         end
 
         local k = TalorianTP_DB.interactKey or "ъ"
+        if firstSetup then
+            TalorianTP.Print("ПКМ по спутнику открывает меню. Для разового телепорта выберите место в /ttp. Повторять маршрут при каждом клике: |cffffd200/ttp autotp|r.")
+        end
         TalorianTP.Print("v" .. TALORIAN_VERSION .. " загружен. Открыть: |cffffd200/ttp|r | Блоки UI: |cff40ff40/ttp blocks|r | Бинд: [|cffffffff" .. k .. "|r]")
     elseif event == "PLAYER_LOGIN" then
         pcall(EnsureAttuneParserBridge)
@@ -5280,13 +5372,6 @@ eventFrame:SetScript("OnEvent", function(self, event, arg1)
         manualBufferActive = nil
         TalorianTP._gossipHops = 0
         TalorianTP._gossipSeen = {}
-    elseif event == "GOSSIP_CONFIRM" then
-        local nowC = Now()
-        local deadline = TalorianTP._tpConfirmUntil or 0
-        if deadline > 0 and (nowC > deadline or AutoAcceptPopup()) then
-            TalorianTP._tpConfirmUntil = 0
-            confirmTimer = 0
-        end
     elseif event == "PLAYER_ENTERING_WORLD" or event == "ZONE_CHANGED_NEW_AREA" then
         pcall(EnsureAttuneParserBridge)
         local ap = rawget(_G, "AttuneParser")
@@ -5397,22 +5482,14 @@ eventFrame:SetScript("OnUpdate", function(self, elapsed)
         periodicSummonTimer = periodicSummonTimer + elapsed
     end
     local pending = comp.retReqPendingAt or 0
-    local deadline = TalorianTP._tpConfirmUntil or 0
     if pending <= 0 and not enabled then
         self:Hide()
         return
     end
-    if pending <= 0 and deadline <= 0 and targetPollTimer <= 0 and mountTimer < 0.25
+    if pending <= 0 and targetPollTimer <= 0 and mountTimer < 0.25
         and periodicSummonTimer < 2.5 then return end
 
     local now = Now()
-    if enabled and deadline > 0 then
-        confirmTimer = confirmTimer + elapsed
-        if now > deadline or (confirmTimer >= 0.05 and AutoAcceptPopup()) then
-            TalorianTP._tpConfirmUntil = 0
-        end
-        if confirmTimer >= 0.05 then confirmTimer = 0 end
-    end
     -- Merge a dismount or zone follow-up into the pending read before dispatch.
     local due = pending > 0 and now >= pending
     if enabled and (mountTimer >= 0.25 or due) then
@@ -5473,6 +5550,9 @@ SlashCmdList["TALORIANTP"] = function(msg)
     elseif msg == "buff" then
         TalorianTP:TriggerBufferAutoCast("slash")
         return
+    elseif msg == "autotp" then
+        TalorianTP:SetAutoTeleport(not (TalorianTP_DB and TalorianTP_DB.autoTeleport))
+        return
     elseif msg == "autobuff" then
         TalorianTP:SetBufferAutoCast(TalorianTP_DB and TalorianTP_DB.bufferAutoCast == false)
         return
@@ -5510,6 +5590,7 @@ SlashCmdList["TALORIANTP"] = function(msg)
         local ap = rawget(_G, "AttuneParser")
         local pac = rawget(_G, "PrimeAttuneCore")
         if ap and ap.GetRecommendations then
+            if ap.IsAttuneReady and not ap:IsAttuneReady() then TalorianTP.Chat("Загружается прогресс...") return end
             local newRecs = ap:GetRecommendations({ mode = "new", onlyInstances = true, limit = 6 })
             local forgeRecs = ap:GetRecommendations({ mode = "forge", onlyInstances = true, limit = 6 })
             TalorianTP.Chat("|cffffd200=== ТОП ИНСТОВ: НОВЫЕ ПРЕДМЕТЫ (AttuneParser) ===|r")
@@ -5517,7 +5598,7 @@ SlashCmdList["TALORIANTP"] = function(msg)
                 TalorianTP.Chat("  |cffaaaaaa(Все базовые предметы поглощены)|r")
             else
                 for idx, z in ipairs(newRecs) do
-                    TalorianTP.Chat(string.format("  |cffffd200#%d|r |cffffffff%s|r: |cff40ff40+%d новых|r (+%d статов сразу, макс +%d)", idx, z.zoneName, z.newCount or 0, z.newImmediateStats or 0, z.newMaxStats or 0))
+                    TalorianTP.Chat(string.format("  |cffffd200#%d|r |cffffffff%s|r: |cff40ff40+%d новых|r (+%s статов сразу, макс +%s)", idx, z.zoneName, z.newCount or 0, StatRange(z.newImmediateStats, z.immediateHigh), StatRange(z.newMaxStats, z.newHigh)))
                 end
             end
             TalorianTP.Chat("|cffffd200=== ТОП ИНСТОВ: КОВКА ДО ТИТАНИЧЕСКОГО (90%) ===|r")
@@ -5525,7 +5606,7 @@ SlashCmdList["TALORIANTP"] = function(msg)
                 TalorianTP.Chat("  |cffaaaaaa(Все доступные предметы докачаны до Титанического)|r")
             else
                 for idx, z in ipairs(forgeRecs) do
-                    TalorianTP.Chat(string.format("  |cffffd200#%d|r |cffffffff%s|r: |cffffd200%d на ковку|r (осталось +%d статов)", idx, z.zoneName, z.forgeCount or 0, z.forgeRemainStats or 0))
+                    TalorianTP.Chat(string.format("  |cffffd200#%d|r |cffffffff%s|r: |cffffd200%d на ковку|r (осталось +%s статов)", idx, z.zoneName, z.forgeCount or 0, StatRange(z.forgeRemainStats, z.forgeHigh)))
                 end
             end
         elseif pac and pac.GetTopRecommendedZones then
@@ -5632,7 +5713,7 @@ SlashCmdList["TALORIANTP"] = function(msg)
             local par = ap.GetParagonInfo and ap:GetParagonInfo() or {}
             local sp = ap.GetPlayerSpecInfo and ap:GetPlayerSpecInfo() or {}
             local as = ap.GetAutoSwapSummary and ap:GetAutoSwapSummary() or {}
-            TalorianTP.Chat(string.format("%sКаталог: %d/%d (%d%%) | Аккаунт: %d, Герой: %d | Доп. уровень %d (%d/%d) | Спек: %s | Черный список автопродажи: %d",
+            TalorianTP.Chat(string.format("%sКаталог: %d/%d (%d%%) | Аккаунт: %d, Герой: %d | Доп. уровень %d (%d/%d) | Спек: %s | Черный список авторазбора: %d",
                 ADDON_PREFIX, cat.doneBase or 0, cat.totalBase or 0, cat.pctBase or 0, cat.acc or 0, cat.hero or 0,
                 par.level or 0, par.curXP or 0, par.maxXP or 0, sp.specName or "?", as.blacklistCount or 0))
         end
